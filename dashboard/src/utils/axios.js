@@ -6,9 +6,28 @@ import { CONFIG } from 'src/config-global';
 
 const axiosInstance = axios.create({ baseURL: CONFIG.serverUrl });
 
+// Set by the auth module: renews the access token and resolves to the new one.
+let onUnauthorized = null;
+export const setUnauthorizedHandler = (handler) => {
+  onUnauthorized = handler;
+};
+
 axiosInstance.interceptors.response.use(
   (response) => response,
-  (error) => Promise.reject((error.response && error.response.data) || 'Something went wrong!')
+  async (error) => {
+    const config = error.config || {};
+    const hadToken = Boolean(config.headers?.Authorization);
+    // Expired access token: renew once and retry. Never for sign-in/refresh calls themselves.
+    if (error.response?.status === 401 && hadToken && onUnauthorized && !config.skipAuthRefresh && !config.retried) {
+      try {
+        const access = await onUnauthorized();
+        return axiosInstance({ ...config, retried: true, headers: { ...config.headers, Authorization: `Bearer ${access}` } });
+      } catch {
+        // fall through to the normal rejection
+      }
+    }
+    return Promise.reject((error.response && error.response.data) || 'Something went wrong!');
+  }
 );
 
 export default axiosInstance;
@@ -54,6 +73,13 @@ export const endpoints = {
     workClearCredit: (id) => `/api/services/works/${id}/clear_credit/`,
     worksMaterials: (id) => `/api/services/works/${id}/materials/`,
     payments: '/api/services/payments/',
+    paymentsCreditOwed: '/api/services/payments/credit_owed/',
+    paymentsWriteOffCredit: '/api/services/payments/write_off_credit/',
+    paymentsClearPaidCredit: '/api/services/payments/clear_paid_credit/',
+    paymentsSendDebtReminder: '/api/services/payments/send_debt_reminder/',
+    paymentsPayableWorks: '/api/services/payments/payable_works/',
+    streams: '/api/services/streams/',
+    stream: (id) => `/api/services/streams/${id}/`,
     categories: '/api/services/job-categories/',
     category: (id) => `/api/services/job-categories/${id}/`,
     categoryToggleActive: (id) => `/api/services/job-categories/${id}/toggle_active/`,
@@ -79,6 +105,7 @@ export const endpoints = {
     pendingStockReject: (id) => `/api/services/pending-stock-adjustments/${id}/reject/`,
     procurements: '/api/services/procurements/',
     procurementMarkDelivered: (id) => `/api/services/procurements/${id}/mark_delivered/`,
+    procurementCancel: (id) => `/api/services/procurements/${id}/cancel/`,
     jobMaterials: '/api/services/job-materials/',
     stockMovements: '/api/services/stock-movements/',
     materialUsage: '/api/services/material-usage/',
@@ -86,6 +113,15 @@ export const endpoints = {
     customerContacts: '/api/services/customer-contacts/',
     marketingMessages: '/api/services/marketing-messages/',
     marketingMessageToggle: (id) => `/api/services/marketing-messages/${id}/toggle_active/`,
+    marketingMessageSend: (id) => `/api/services/marketing-messages/${id}/send/`,
+    marketingList: '/api/services/customer-contacts/marketing_list/',
+    smsLogs: '/api/services/sms/',
+    smsResend: (id) => `/api/services/sms/${id}/resend/`,
+    smsTemplates: '/api/services/sms/templates/',
+    smsTemplate: (kind) => `/api/services/sms/templates/${kind}/`,
+    smsPreview: '/api/services/sms/preview/',
+    paymentsDebtReminderPreview: '/api/services/payments/debt_reminder_preview/',
+    smsBalance: '/api/services/sms/balance/',
     notifications: '/api/services/notifications/',
     notificationsUnreadCount: '/api/services/notifications/unread_count/',
     notificationsMarkAllRead: '/api/services/notifications/mark_all_read/',

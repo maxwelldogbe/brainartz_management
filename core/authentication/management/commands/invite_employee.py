@@ -54,9 +54,9 @@ class Command(BaseCommand):
                 expires_at=expires_at
             )
 
-            # Generate invitation link (you may need to adjust the domain)
-            base_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
-            invite_link = f"{base_url}/register/{invite.token}"
+            # Same link as invitations sent from the dashboard (set DJANGO_FRONTEND_URL).
+            from authentication.views import invite_registration_link
+            invite_link = invite_registration_link(None, invite.token)
 
             # Create SMS message
             message = (

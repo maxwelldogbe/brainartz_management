@@ -4,9 +4,9 @@ import { useSetState } from 'src/hooks/use-set-state';
 
 import axios, { endpoints } from 'src/utils/axios';
 
-import { STORAGE_KEY } from './constant';
+import { STORAGE_KEY, REFRESH_STORAGE_KEY } from './constant';
 import { AuthContext } from '../auth-context';
-import { setSession, isValidToken } from './utils';
+import { setSession, isValidToken, refreshAccessToken } from './utils';
 
 // ----------------------------------------------------------------------
 
@@ -36,10 +36,15 @@ export function AuthProvider({ children }) {
 
   const checkUserSession = useCallback(async () => {
     try {
-      const accessToken = sessionStorage.getItem(STORAGE_KEY);
+      let accessToken = sessionStorage.getItem(STORAGE_KEY);
+
+      // Access token expired while the tab was closed or asleep: renew it with the refresh token.
+      if (accessToken && !isValidToken(accessToken) && sessionStorage.getItem(REFRESH_STORAGE_KEY)) {
+        accessToken = await refreshAccessToken();
+      }
 
       if (accessToken && isValidToken(accessToken)) {
-        setSession(accessToken);
+        await setSession(accessToken);
 
         const res = await axios.get(endpoints.auth.me);
         setState({ user: normalizeUser(res.data, accessToken), loading: false });

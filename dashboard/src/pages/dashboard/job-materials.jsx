@@ -19,6 +19,7 @@ import { extractErrorMessage } from 'src/utils/extract-error-message';
 import { normalizeListResponse } from 'src/utils/normalize-list-response';
 
 import { CONFIG } from 'src/config-global';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
 
 // ----------------------------------------------------------------------
 
@@ -45,6 +46,8 @@ export default function JobMaterialsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useRealtimeUpdate(load, ['jobmaterial', 'work', 'material']);
 
   return (
     <>

@@ -1,11 +1,14 @@
 import { z as zod } from 'zod';
-import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { useMemo, useState, useEffect } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 
 import Box from '@mui/material/Box';
 import Link from '@mui/material/Link';
 import Alert from '@mui/material/Alert';
+import Stack from '@mui/material/Stack';
+import Button from '@mui/material/Button';
+import Skeleton from '@mui/material/Skeleton';
 import IconButton from '@mui/material/IconButton';
 import LoadingButton from '@mui/lab/LoadingButton';
 import InputAdornment from '@mui/material/InputAdornment';
@@ -16,175 +19,183 @@ import { useParams, useRouter, useSearchParams } from 'src/routes/hooks';
 
 import { useBoolean } from 'src/hooks/use-boolean';
 
+import { fDateTime } from 'src/utils/format-time';
+
 import { Iconify } from 'src/components/iconify';
 import { Form, Field } from 'src/components/hook-form';
 
-import { signUp } from '../../context/jwt';
 import { useAuthContext } from '../../hooks';
 import { FormHead } from '../../components/form-head';
+import { signUp, checkInvitation } from '../../context/jwt';
 
 // ----------------------------------------------------------------------
+// Invite-only registration: an admin sends an SMS link to /portal/register/<token>.
+// The invite is checked as soon as the page opens, so an expired or used link is
+// explained before the worker fills anything in. Email is required because it is
+// what the worker signs in with; when the admin put an email on the invite it is
+// shown and fixed.
 
-const buildSignUpSchema = (tokenFromPath, tokenFromQuery) =>
-  zod
-    .object({
-      invitationToken: zod.string().optional(),
-      username: zod.string().min(1, { message: 'Username is required!' }),
-      email: zod
-        .string()
-        .email({ message: 'Email must be a valid email address!' })
-        .or(zod.literal(''))
-        .optional(),
-      password: zod
-        .string()
-        .min(1, { message: 'Password is required!' })
-        .min(8, { message: 'Password must be at least 8 characters!' }),
-      confirmPassword: zod.string().min(1, { message: 'Please confirm your password!' }),
-    })
-    .refine((data) => data.password === data.confirmPassword, {
-      message: 'Passwords do not match',
-      path: ['confirmPassword'],
-    })
-    .superRefine((data, ctx) => {
-      const t = (tokenFromPath || tokenFromQuery || data.invitationToken || '').trim();
-      if (!t) {
-        ctx.addIssue({
-          code: zod.ZodIssueCode.custom,
-          message:
-            'Invitation is missing. Use the registration link from your invitation SMS (do not share it publicly).',
-          path: ['invitationToken'],
-        });
-      }
-    });
+const SignUpSchema = zod
+  .object({
+    firstName: zod.string().trim().min(1, { message: 'First name is required' }),
+    lastName: zod.string().trim().optional(),
+    username: zod.string().trim().min(1, { message: 'Username is required' }),
+    email: zod.string().trim().min(1, { message: 'Email is required' }).email({ message: 'Enter a valid email address' }),
+    password: zod.string().min(8, { message: 'Password must be at least 8 characters' }),
+    confirmPassword: zod.string().min(1, { message: 'Confirm your password' }),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  });
 
-// ----------------------------------------------------------------------
+// Server field name -> form field name.
+const SERVER_FIELDS = {
+  first_name: 'firstName',
+  last_name: 'lastName',
+  username: 'username',
+  email: 'email',
+  password: 'password',
+  re_password: 'confirmPassword',
+};
 
 export function JwtSignUpView() {
   const params = useParams();
-
   const searchParams = useSearchParams();
-
-  const { checkUserSession } = useAuthContext();
-
   const router = useRouter();
-
+  const { checkUserSession } = useAuthContext();
   const password = useBoolean();
 
-  const [errorMsg, setErrorMsg] = useState('');
-
-  const tokenFromPath = params?.token;
-  const tokenFromQuery = searchParams.get('token');
-
   const invitationToken = useMemo(
-    () => tokenFromPath || tokenFromQuery || '',
-    [tokenFromPath, tokenFromQuery]
+    () => (params?.token || searchParams.get('token') || '').trim(),
+    [params?.token, searchParams]
   );
 
-  const SignUpSchema = useMemo(
-    () => buildSignUpSchema(tokenFromPath, tokenFromQuery),
-    [tokenFromPath, tokenFromQuery]
-  );
-
-  const defaultValues = {
-    invitationToken,
-    username: '',
-    email: '',
-    password: '',
-    confirmPassword: '',
-  };
+  // { status: 'checking' | 'valid' | 'invalid', invite?, message? }
+  const [check, setCheck] = useState({ status: 'checking' });
+  const [errorMsg, setErrorMsg] = useState('');
 
   const methods = useForm({
     resolver: zodResolver(SignUpSchema),
-    defaultValues,
+    defaultValues: { firstName: '', lastName: '', username: '', email: '', password: '', confirmPassword: '' },
   });
 
   const {
+    setValue,
+    setError,
     handleSubmit,
     formState: { isSubmitting },
   } = methods;
 
+  useEffect(() => {
+    if (!invitationToken) {
+      setCheck({
+        status: 'invalid',
+        message: 'This page needs the registration link from your invitation SMS. Open that link to continue.',
+      });
+      return undefined;
+    }
+    let cancelled = false;
+    setCheck({ status: 'checking' });
+    checkInvitation(invitationToken)
+      .then((invite) => {
+        if (cancelled) return;
+        if (invite?.email) setValue('email', invite.email);
+        setCheck({ status: 'valid', invite });
+      })
+      .catch((error) => {
+        if (!cancelled) setCheck({ status: 'invalid', message: error.message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [invitationToken, setValue]);
+
+  const emailFixed = Boolean(check.invite?.email);
+
   const onSubmit = handleSubmit(async (data) => {
-    const resolvedToken = (tokenFromPath || tokenFromQuery || data.invitationToken || '').trim();
+    setErrorMsg('');
     try {
       await signUp({
-        invitationToken: resolvedToken,
-        username: data.username,
-        email: data.email,
+        invitationToken,
+        firstName: data.firstName.trim(),
+        lastName: (data.lastName || '').trim(),
+        username: data.username.trim(),
+        email: data.email.trim(),
         password: data.password,
         confirmPassword: data.confirmPassword,
       });
       await checkUserSession?.();
-
       router.refresh();
     } catch (error) {
-      console.error(error);
-      setErrorMsg(typeof error === 'string' ? error : error?.message || 'Unable to complete registration');
+      const fields = error?.fields || {};
+      const shown = Object.entries(fields).filter(([key]) => SERVER_FIELDS[key]);
+      shown.forEach(([key, message]) => setError(SERVER_FIELDS[key], { type: 'server', message }));
+      if (!shown.length) {
+        setErrorMsg(error?.message || 'Unable to complete registration');
+      }
     }
   });
 
-  const showInvitationTokenField = !tokenFromPath;
-
-  const renderForm = (
-    <Box gap={3} display="flex" flexDirection="column">
-      {showInvitationTokenField && (
-        <Field.Text name="invitationToken" label="Invitation token" InputLabelProps={{ shrink: true }} />
-      )}
-      <Field.Text name="username" label="Username" InputLabelProps={{ shrink: true }} />
-      <Field.Text name="email" label="Email address (optional)" InputLabelProps={{ shrink: true }} />
-
-      <Field.Text
-        name="password"
-        label="Password"
-        placeholder="8+ characters"
-        type={password.value ? 'text' : 'password'}
-        InputLabelProps={{ shrink: true }}
-        InputProps={{
-          endAdornment: (
-            <InputAdornment position="end">
-              <IconButton onClick={password.onToggle} edge="end">
-                <Iconify icon={password.value ? 'solar:eye-bold' : 'solar:eye-closed-bold'} />
-              </IconButton>
-            </InputAdornment>
-          ),
-        }}
-      />
-
-      <Field.Text
-        name="confirmPassword"
-        label="Confirm password"
-        placeholder="Re-enter password"
-        type={password.value ? 'text' : 'password'}
-        InputLabelProps={{ shrink: true }}
-      />
-
-      <LoadingButton
-        fullWidth
-        color="inherit"
-        size="large"
-        type="submit"
-        variant="contained"
-        loading={isSubmitting}
-        loadingIndicator="Completing..."
-      >
-        Complete registration
-      </LoadingButton>
-    </Box>
+  const signInLink = (
+    <Link component={RouterLink} href={paths.auth.jwt.signIn} variant="subtitle2">
+      Sign in
+    </Link>
   );
+
+  const head = (
+    <FormHead
+      title="Join the team"
+      description={<>Set up your account to start recording work. Already have one? {signInLink}</>}
+      sx={{ textAlign: { xs: 'center', md: 'left' } }}
+    />
+  );
+
+  if (check.status === 'checking') {
+    return (
+      <>
+        {head}
+        <Stack spacing={3}>
+          {[...Array(5)].map((_, index) => (
+            <Skeleton key={index} variant="rounded" height={48} />
+          ))}
+        </Stack>
+      </>
+    );
+  }
+
+  if (check.status === 'invalid') {
+    return (
+      <>
+        {head}
+        <Alert severity="warning" sx={{ mb: 3 }}>
+          {check.message}
+        </Alert>
+        <Button component={RouterLink} href={paths.auth.jwt.signIn} fullWidth size="large" variant="outlined">
+          Go to sign in
+        </Button>
+      </>
+    );
+  }
+
+  const passwordAdornment = {
+    endAdornment: (
+      <InputAdornment position="end">
+        <IconButton onClick={password.onToggle} edge="end" aria-label={password.value ? 'Hide password' : 'Show password'}>
+          <Iconify icon={password.value ? 'solar:eye-bold' : 'solar:eye-closed-bold'} />
+        </IconButton>
+      </InputAdornment>
+    ),
+  };
 
   return (
     <>
-      <FormHead
-        title="Complete your invitation"
-        description={
-          <>
-            {`Already have an account? `}
-            <Link component={RouterLink} href={paths.auth.jwt.signIn} variant="subtitle2">
-              Sign in
-            </Link>
-          </>
-        }
-        sx={{ textAlign: { xs: 'center', md: 'left' } }}
-      />
+      {head}
+
+      <Alert severity="info" sx={{ mb: 3 }}>
+        Invitation for phone {check.invite?.phone || 'on file'}
+        {check.invite?.expires_at ? `, valid until ${fDateTime(check.invite.expires_at)}` : ''}.
+      </Alert>
 
       {!!errorMsg && (
         <Alert severity="error" sx={{ mb: 3 }}>
@@ -193,7 +204,55 @@ export function JwtSignUpView() {
       )}
 
       <Form methods={methods} onSubmit={onSubmit}>
-        {renderForm}
+        <Box gap={3} display="flex" flexDirection="column">
+          <Box gap={2} display="flex" flexDirection={{ xs: 'column', sm: 'row' }}>
+            <Field.Text name="firstName" label="First name" autoComplete="given-name" InputLabelProps={{ shrink: true }} />
+            <Field.Text name="lastName" label="Last name (optional)" autoComplete="family-name" InputLabelProps={{ shrink: true }} />
+          </Box>
+
+          <Field.Text name="username" label="Username" autoComplete="username" InputLabelProps={{ shrink: true }} />
+
+          <Field.Text
+            name="email"
+            label="Email address"
+            type="email"
+            autoComplete="email"
+            disabled={emailFixed}
+            helperText={emailFixed ? 'Set by your administrator.' : 'You will sign in with this email.'}
+            InputLabelProps={{ shrink: true }}
+          />
+
+          <Field.Text
+            name="password"
+            label="Password"
+            placeholder="8+ characters"
+            type={password.value ? 'text' : 'password'}
+            autoComplete="new-password"
+            InputLabelProps={{ shrink: true }}
+            InputProps={passwordAdornment}
+          />
+
+          <Field.Text
+            name="confirmPassword"
+            label="Confirm password"
+            placeholder="Re-enter password"
+            type={password.value ? 'text' : 'password'}
+            autoComplete="new-password"
+            InputLabelProps={{ shrink: true }}
+          />
+
+          <LoadingButton
+            fullWidth
+            color="inherit"
+            size="large"
+            type="submit"
+            variant="contained"
+            loading={isSubmitting}
+            loadingIndicator="Creating account..."
+          >
+            Create account
+          </LoadingButton>
+        </Box>
       </Form>
     </>
   );

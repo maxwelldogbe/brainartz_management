@@ -39,6 +39,7 @@ export default defineConfig({
     host: true,
     proxy: {
       '/api': { target: API_URL, changeOrigin: true },
+      '/ws': { target: API_URL, changeOrigin: true, ws: true },
       '/auth/jwt/create': { target: API_URL, changeOrigin: true },
       '/auth/jwt/refresh': { target: API_URL, changeOrigin: true },
       '/auth/jwt/verify': { target: API_URL, changeOrigin: true },

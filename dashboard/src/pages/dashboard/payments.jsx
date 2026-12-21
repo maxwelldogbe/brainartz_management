@@ -1,21 +1,20 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
+import { useSearchParams } from 'react-router-dom';
 
+import Tab from '@mui/material/Tab';
 import Box from '@mui/material/Box';
+import Tabs from '@mui/material/Tabs';
 import Card from '@mui/material/Card';
 import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import Tooltip from '@mui/material/Tooltip';
 import MenuItem from '@mui/material/MenuItem';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
+import Checkbox from '@mui/material/Checkbox';
 import TextField from '@mui/material/TextField';
 import IconButton from '@mui/material/IconButton';
 import Typography from '@mui/material/Typography';
@@ -23,13 +22,27 @@ import LoadingButton from '@mui/lab/LoadingButton';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import TableContainer from '@mui/material/TableContainer';
+import FormControlLabel from '@mui/material/FormControlLabel';
 
 import axios, { endpoints } from 'src/utils/axios';
 
+import { isAdmin } from 'src/utils/roles';
+
 import { CONFIG } from 'src/config-global';
 
+import { useAuthContext } from 'src/auth/hooks';
+
 import { Iconify } from 'src/components/iconify';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
+
+import { useToast } from 'src/components/toast';
+import { EmptyState } from 'src/components/empty-state';
+import { RowActions } from 'src/components/row-actions';
+import { StatusChip } from 'src/components/status-chip';
+import { CardRowsSkeleton } from 'src/components/list-skeleton';
+import { inStream, tabStreams, StreamChip, StreamTabs, useStreams, ALL_STREAMS } from 'src/components/stream';
+
+import { CreditOwedTab } from './payments-credit-owed';
 
 const metadata = { title: `Payments | Dashboard - ${CONFIG.appName}` };
 
@@ -39,6 +52,9 @@ const defaultFormState = {
   method: 'cash',
   tracking_number: '',
   note: '',
+  // Set when the form is opened from "Credit owed" -> "Receive payment".
+  creditWork: null,
+  auto_clear: true,
 };
 
 const defaultFilters = {
@@ -66,6 +82,8 @@ const extractErrorMessage = (error) => {
   return 'Request failed';
 };
 
+const METHOD_LABEL = Object.fromEntries(PAYMENT_METHODS.map((m) => [m.value, m.label]));
+
 const formatCurrency = (value) =>
   Number(value || 0).toLocaleString(undefined, {
     minimumFractionDigits: 2,
@@ -73,15 +91,31 @@ const formatCurrency = (value) =>
   });
 
 export default function Page() {
+  const toast = useToast();
+  const { user } = useAuthContext();
+  const admin = isAdmin(user?.role);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get('tab') === 'credit' ? 'credit' : 'all';
+  const [creditRefreshKey, setCreditRefreshKey] = useState(0);
+
+  const handleTabChange = (event, value) => {
+    const next = new URLSearchParams(searchParams);
+    if (value === 'credit') next.set('tab', 'credit');
+    else next.delete('tab');
+    setSearchParams(next, { replace: true });
+  };
+
   const [payments, setPayments] = useState([]);
   const [unpaidWorks, setUnpaidWorks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [openCreate, setOpenCreate] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
   const [formState, setFormState] = useState(defaultFormState);
   const [filters, setFilters] = useState(defaultFilters);
+  const { streams } = useStreams();
+  const [stream, setStream] = useState(ALL_STREAMS);
+  const streamTabs = useMemo(() => tabStreams(streams, payments.map((p) => p.stream)), [streams, payments]);
 
   const sortedPayments = useMemo(
     () => [...payments].sort((a, b) => new Date(b.paid_at).getTime() - new Date(a.paid_at).getTime()),
@@ -93,6 +127,7 @@ export default function Page() {
 
     return sortedPayments.filter((payment) => {
       const methodMatch = filters.method === 'all' || payment.method === filters.method;
+      const streamMatch = inStream(stream, payment.stream);
 
       const paidDate = String(payment.paid_at || '').slice(0, 10);
       const fromMatch = !filters.dateFrom || paidDate >= filters.dateFrom;
@@ -105,9 +140,9 @@ export default function Page() {
         String(payment.tracking_number || '').toLowerCase().includes(query) ||
         String(payment.processed_by || '').toLowerCase().includes(query);
 
-      return methodMatch && fromMatch && toMatch && queryMatch;
+      return streamMatch && methodMatch && fromMatch && toMatch && queryMatch;
     });
-  }, [sortedPayments, filters]);
+  }, [sortedPayments, filters, stream]);
 
   const loadInitialData = async () => {
     setLoading(true);
@@ -115,7 +150,7 @@ export default function Page() {
     try {
       const [paymentsRes, unpaidWorksRes] = await Promise.all([
         axios.get(endpoints.services.payments),
-        axios.get(endpoints.services.worksUnpaid),
+        axios.get(endpoints.services.paymentsPayableWorks),
       ]);
       setPayments(Array.isArray(paymentsRes.data) ? paymentsRes.data : []);
       setUnpaidWorks(Array.isArray(unpaidWorksRes.data) ? unpaidWorksRes.data : []);
@@ -130,10 +165,23 @@ export default function Page() {
     loadInitialData();
   }, []);
 
+  useRealtimeUpdate(loadInitialData, ['work', 'payment']);
+
   const handleOpenCreate = () => {
     setFormState(defaultFormState);
     setErrorMsg('');
-    setSuccessMsg('');
+    setOpenCreate(true);
+  };
+
+  // Opens the same payment form, prefilled with the credit work and its balance.
+  const handleReceiveCreditPayment = (row) => {
+    setFormState({
+      ...defaultFormState,
+      work: row.id,
+      amount: String(row.balance ?? ''),
+      creditWork: row,
+    });
+    setErrorMsg('');
     setOpenCreate(true);
   };
 
@@ -163,11 +211,22 @@ export default function Page() {
         method: formState.method,
         tracking_number: formState.tracking_number || '',
         note: formState.note || '',
+        // Server clears the credit only if this payment covers the full balance.
+        ...(formState.creditWork ? { auto_clear_credit: !!formState.auto_clear } : {}),
       };
 
+      // paid_at is set by the server to now, so the sales report counts this
+      // payment on the day it is received, not the day the work was created.
       await axios.post(endpoints.services.payments, payload);
-      setSuccessMsg('Payment created successfully');
+      const coversBalance =
+        formState.creditWork && Number(formState.amount) >= Number(formState.creditWork.balance) - 0.005;
+      toast.success(
+        formState.creditWork && formState.auto_clear && coversBalance
+          ? 'Payment received and credit cleared'
+          : 'Payment recorded'
+      );
       setOpenCreate(false);
+      setCreditRefreshKey((k) => k + 1);
       await loadInitialData();
     } catch (error) {
       setErrorMsg(extractErrorMessage(error));
@@ -180,7 +239,7 @@ export default function Page() {
     setErrorMsg('');
     try {
       await axios.delete(`${endpoints.services.payments}${paymentId}/`);
-      setSuccessMsg('Payment deleted');
+      toast.success('Payment deleted');
       await loadInitialData();
     } catch (error) {
       setErrorMsg(extractErrorMessage(error));
@@ -205,20 +264,44 @@ export default function Page() {
               </Typography>
             </Box>
 
-            <Stack direction="row" spacing={1}>
-              <Button startIcon={<Iconify icon="solar:restart-bold-duotone" />} variant="outlined" onClick={loadInitialData}>
-                Refresh
-              </Button>
-              <Button startIcon={<Iconify icon="mingcute:add-line" />} variant="contained" onClick={handleOpenCreate}>
-                New payment
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Tooltip title="Refresh">
+                <IconButton onClick={loadInitialData} aria-label="Refresh">
+                  <Iconify icon="solar:restart-bold-duotone" />
+                </IconButton>
+              </Tooltip>
+              <Button
+                startIcon={<Iconify icon="mingcute:add-line" />}
+                variant="contained"
+                color="primary"
+                onClick={handleOpenCreate}
+              >
+                Record payment
               </Button>
             </Stack>
           </Stack>
 
+          <Tabs value={tab} onChange={handleTabChange}>
+            <Tab value="all" label="All payments" />
+            <Tab value="credit" label="Credit owed" />
+          </Tabs>
+
+          {tab === 'credit' && (
+            <CreditOwedTab
+              admin={admin}
+              refreshKey={creditRefreshKey}
+              onReceivePayment={handleReceiveCreditPayment}
+            />
+          )}
+
+          {tab === 'all' && (
+          <>
+          <StreamTabs streams={streamTabs} value={stream} onChange={setStream} />
+
           <Stack direction="row" spacing={1}>
-            <Chip color="default" label={`Showing: ${filteredPayments.length}`} />
-            <Chip color="primary" label={`Total records: ${payments.length}`} />
-            <Chip color="warning" label={`Unpaid works: ${unpaidWorks.length}`} />
+            <Chip size="small" variant="soft" label={`Showing: ${filteredPayments.length}`} />
+            <Chip size="small" variant="soft" color="primary" label={`Total records: ${payments.length}`} />
+            <Chip size="small" variant="soft" color="warning" label={`Unpaid works: ${unpaidWorks.length}`} />
           </Stack>
 
           <Card sx={{ p: 2 }}>
@@ -262,92 +345,147 @@ export default function Page() {
                 onChange={(event) => handleFilterChange('dateTo', event.target.value)}
                 InputLabelProps={{ shrink: true }}
               />
-              <Button variant="outlined" onClick={handleClearFilters}>
+              <Button variant="text" onClick={handleClearFilters} sx={{ flexShrink: 0 }}>
                 Clear filters
               </Button>
             </Stack>
           </Card>
 
           {!!errorMsg && <Alert severity="error">{errorMsg}</Alert>}
-          {!!successMsg && <Alert severity="success">{successMsg}</Alert>}
 
-          <Card>
-            <TableContainer>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Work</TableCell>
-                    <TableCell align="right">Amount</TableCell>
-                    <TableCell align="right">Balance</TableCell>
-                    <TableCell>Method</TableCell>
-                    <TableCell>Tracking #</TableCell>
-                    <TableCell>Processed by</TableCell>
-                    <TableCell>Paid at</TableCell>
-                    <TableCell>Note</TableCell>
-                    <TableCell align="right">Actions</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {!loading &&
-                    filteredPayments.map((payment) => (
-                      <TableRow key={payment.id} hover>
-                        <TableCell>
-                          <Typography variant="subtitle2">{payment.work_title || `Work #${payment.work}`}</Typography>
-                        </TableCell>
-                        <TableCell align="right">{formatCurrency(payment.amount)}</TableCell>
-                        <TableCell align="right">{formatCurrency(payment.work_balance)}</TableCell>
-                        <TableCell>{payment.method}</TableCell>
-                        <TableCell>{payment.tracking_number || '-'}</TableCell>
-                        <TableCell>{payment.processed_by || '-'}</TableCell>
-                        <TableCell>{new Date(payment.paid_at).toLocaleString()}</TableCell>
-                        <TableCell>{payment.note || '-'}</TableCell>
-                        <TableCell align="right">
-                          <Tooltip title="Delete payment">
-                            <IconButton size="small" color="error" onClick={() => handleDeletePayment(payment.id)}>
-                              <Iconify icon="solar:trash-bin-trash-bold-duotone" width={18} />
-                            </IconButton>
-                          </Tooltip>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  {!loading && filteredPayments.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={9} align="center">
-                        <Typography variant="body2" sx={{ py: 2, color: 'text.secondary' }}>
-                          No payments found for the current filters.
+          {loading && payments.length === 0 && <CardRowsSkeleton />}
+
+          {!loading && filteredPayments.length === 0 && (
+            <Card>
+              <EmptyState
+                icon="solar:wallet-money-bold-duotone"
+                title={payments.length ? 'No payments match these filters' : 'No payments yet'}
+                description={
+                  payments.length
+                    ? 'Try clearing the filters.'
+                    : 'Record a payment when a customer pays for a work.'
+                }
+                action={
+                  payments.length ? (
+                    <Button variant="outlined" onClick={handleClearFilters}>
+                      Clear filters
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="contained"
+                      color="primary"
+                      startIcon={<Iconify icon="mingcute:add-line" />}
+                      onClick={handleOpenCreate}
+                    >
+                      Record payment
+                    </Button>
+                  )
+                }
+              />
+            </Card>
+          )}
+
+          {filteredPayments.length > 0 && (
+            <Stack spacing={1.5}>
+              {filteredPayments.map((payment) => (
+                <Card key={payment.id} sx={{ px: { xs: 2, md: 2.5 }, py: 1.5 }}>
+                  <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: 'center' }}>
+                    <Box sx={{ flex: '1 1 auto', minWidth: 0 }}>
+                      <Typography variant="subtitle2" noWrap>
+                        {payment.work_title || `Work #${payment.work}`}
+                      </Typography>
+                      <Typography variant="caption" component="div" sx={{ color: 'text.disabled' }} noWrap>
+                        {new Date(payment.paid_at).toLocaleString()}
+                        {payment.processed_by ? ` · ${payment.processed_by}` : ''}
+                        {payment.tracking_number ? ` · #${payment.tracking_number}` : ''}
+                      </Typography>
+                      {payment.note && (
+                        <Typography variant="caption" component="div" sx={{ color: 'text.secondary' }} noWrap>
+                          {payment.note}
                         </Typography>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          </Card>
+                      )}
+                    </Box>
+                    <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                      <StreamChip name={payment.stream_name} color={payment.stream_color} />
+                      <Chip size="small" variant="outlined" label={METHOD_LABEL[payment.method] || payment.method} />
+                      <StatusChip
+                        kind="payment"
+                        status={Number(payment.work_balance || 0) <= 0 ? 'paid' : 'partly_paid'}
+                      />
+                    </Stack>
+                    <Stack
+                      direction="row"
+                      spacing={2}
+                      alignItems="center"
+                      justifyContent={{ xs: 'space-between', md: 'flex-end' }}
+                      sx={{ flexShrink: 0, minWidth: { md: 220 } }}
+                    >
+                      <Box sx={{ textAlign: { md: 'right' } }}>
+                        <Typography variant="subtitle2">{formatCurrency(payment.amount)}</Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                          Balance {formatCurrency(payment.work_balance)}
+                        </Typography>
+                      </Box>
+                      <RowActions
+                        inline={0}
+                        actions={[
+                          {
+                            label: 'Delete payment',
+                            icon: 'solar:trash-bin-trash-bold-duotone',
+                            color: 'error',
+                            onClick: () => handleDeletePayment(payment.id),
+                          },
+                        ]}
+                      />
+                    </Stack>
+                  </Stack>
+                </Card>
+              ))}
+            </Stack>
+          )}
+          </>
+          )}
         </Stack>
       </Container>
 
       <Dialog open={openCreate} onClose={handleCloseCreate} fullWidth maxWidth="sm">
-        <DialogTitle>Create payment</DialogTitle>
+        <DialogTitle>{formState.creditWork ? 'Receive credit payment' : 'Create payment'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            <TextField
-              select
-              label="Work"
-              value={formState.work}
-              onChange={(event) => handleFormChange('work', event.target.value)}
-            >
-              {unpaidWorks.map((work) => (
-                <MenuItem key={work.id} value={work.id}>
-                  {work.title} - Balance {formatCurrency(work.remaining_balance)}
-                </MenuItem>
-              ))}
-            </TextField>
+            {!!errorMsg && openCreate && <Alert severity="error">{errorMsg}</Alert>}
+            {formState.creditWork ? (
+              <TextField
+                label="Work"
+                value={`${formState.creditWork.title}${
+                  formState.creditWork.customer_name ? ` - ${formState.creditWork.customer_name}` : ''
+                }`}
+                InputProps={{ readOnly: true }}
+              />
+            ) : (
+              <TextField
+                select
+                label="Work"
+                value={formState.work}
+                onChange={(event) => handleFormChange('work', event.target.value)}
+              >
+                {unpaidWorks.map((work) => (
+                  <MenuItem key={work.id} value={work.id}>
+                    {work.title} - Balance {formatCurrency(work.remaining_balance)}
+                  </MenuItem>
+                ))}
+              </TextField>
+            )}
             <TextField
               label="Amount"
               type="number"
               inputProps={{ min: 0, step: 0.01 }}
               value={formState.amount}
               onChange={(event) => handleFormChange('amount', event.target.value)}
+              helperText={
+                formState.creditWork
+                  ? `Balance owed: ${formatCurrency(formState.creditWork.balance)}. Recorded with today's date and time.`
+                  : undefined
+              }
             />
             <TextField
               select
@@ -373,6 +511,17 @@ export default function Page() {
               value={formState.note}
               onChange={(event) => handleFormChange('note', event.target.value)}
             />
+            {formState.creditWork && (
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={formState.auto_clear}
+                    onChange={(event) => handleFormChange('auto_clear', event.target.checked)}
+                  />
+                }
+                label="Auto-clear credit when this payment covers the full balance"
+              />
+            )}
           </Stack>
         </DialogContent>
         <DialogActions>

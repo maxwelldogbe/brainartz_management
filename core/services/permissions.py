@@ -42,6 +42,11 @@ class IsOwnerOrAdminForUnsafeMethods(permissions.BasePermission):
         if request.method == 'DELETE':
             return request.user.is_staff
 
+        # Day-to-day steps the view shares with everyone who has the feature (e.g. marking
+        # a colleague's work completed).
+        if getattr(view, 'action', None) in getattr(view, 'shared_actions', ()):
+            return True
+
         # For updates, allow if user is owner: either obj.worker or obj.processed_by
         user = request.user
         # Work objects have `worker`

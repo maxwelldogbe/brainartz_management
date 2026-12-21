@@ -13,12 +13,14 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from decimal import Decimal
 from .models import (
+    SMSLog, SMSTemplate, Stream,
     Work, Payment, EmployeeProfile, JobCategory, WorkFile,
     DailySalesReport, DailySalesReportItem, SalesReportNote, DailyExpense,
     Material, PendingStockAdjustment, Procurement, JobMaterial, StockMovement, MaterialUsage,
-    CustomerContact, MarketingMessage, Notification
+    CustomerContact, MarketingMessage, Notification, CreditWriteOff
 )
 from .serializers import (
+    SMSLogSerializer, StreamSerializer,
     WorkSerializer, PaymentSerializer, EmployeeProfileSerializer, 
     JobCategorySerializer, WorkFileSerializer, WorkCreateSerializer, WorkFileUploadSerializer,
     UserActivitySerializer, JobCategorySelectSerializer, WorkSelectSerializer,
@@ -54,6 +56,42 @@ def enforce_worker_feature_access(request, feature):
         raise PermissionDenied(f'Your assigned role does not allow access to {feature}')
 
 
+class IsAdminOrReadOnly(permissions.BasePermission):
+    """Anyone signed in can read; only admins can change."""
+
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        return request.method in permissions.SAFE_METHODS or is_admin_user(request.user)
+
+
+class StreamViewSet(viewsets.ModelViewSet):
+    """
+    Business lines. Everyone signed in can list them (for tabs, chips and filters);
+    only admins create, rename, recolor, reorder or (de)activate them.
+    A stream with categories or records cannot be deleted, only deactivated.
+    """
+    serializer_class = StreamSerializer
+    permission_classes = [IsAdminOrReadOnly]
+    pagination_class = None
+
+    def get_queryset(self):
+        queryset = Stream.objects.annotate(categories_count=Count('categories', distinct=True))
+        active = self.request.query_params.get('active')
+        if active is not None:
+            queryset = queryset.filter(is_active=active.lower() in ('1', 'true', 'yes'))
+        return queryset.order_by('display_order', 'name')
+
+    def destroy(self, request, *args, **kwargs):
+        stream = self.get_object()
+        if stream.has_records():
+            return Response(
+                {'error': 'This stream has categories or records. Deactivate it instead of deleting it.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
 class JobCategoryViewSet(viewsets.ModelViewSet):
     """ViewSet for managing job categories"""
     queryset = JobCategory.objects.filter(is_active=True)
@@ -66,8 +104,15 @@ class JobCategoryViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def select_options(self, request):
-        """Lightweight endpoint for category dropdown options"""
-        categories = JobCategory.objects.filter(is_active=True)
+        """Lightweight endpoint for category dropdown options. `?stream=<id>` limits them to one stream."""
+        categories = JobCategory.objects.filter(is_active=True).select_related(
+            'stream', 'material', 'default_material'
+        ).order_by('stream__display_order', 'stream__name', 'name')
+        stream = request.query_params.get('stream')
+        if stream:
+            if not stream.isdigit():
+                return Response({'stream': 'Must be a stream id.'}, status=status.HTTP_400_BAD_REQUEST)
+            categories = categories.filter(stream_id=int(stream))
         serializer = JobCategorySelectSerializer(categories, many=True)
         return Response(serializer.data)
 
@@ -85,9 +130,16 @@ class JobCategoryViewSet(viewsets.ModelViewSet):
 
 
 class WorkViewSet(viewsets.ModelViewSet):
-    queryset = Work.objects.all().select_related('category', 'worker').prefetch_related('files')
+    """
+    Works are shared: everyone with works access sees and progresses every work, not
+    only the ones they created. Editing a work's details or reassigning it stays with
+    its worker or an admin; deleting is admin only.
+    """
+    queryset = Work.objects.all().select_related('category', 'worker', 'stream').prefetch_related('files')
     serializer_class = WorkSerializer
     permission_classes = [IsOwnerOrAdminForUnsafeMethods]
+    # Any worker with works access may do these on any work (see IsOwnerOrAdminForUnsafeMethods).
+    shared_actions = {'mark_completed', 'reopen_work', 'clear_credit'}
 
     def _is_admin_user(self):
         user = self.request.user
@@ -102,8 +154,9 @@ class WorkViewSet(viewsets.ModelViewSet):
         from datetime import timedelta
         
         queryset = super().get_queryset()
-        if not self._is_admin_user():
-            queryset = queryset.filter(worker=self.request.user)
+        stream = self.request.query_params.get('stream')
+        if stream and stream != 'all':
+            queryset = queryset.filter(stream_id=stream)
         
         # Filter by type: daily or archive
         work_type = self.request.query_params.get('type', 'daily')
@@ -129,8 +182,7 @@ class WorkViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         # Set the worker to request.user if they are authenticated and marked as worker
         user = self.request.user if self.request and self.request.user and self.request.user.is_authenticated else None
-        
-        # Extract payment-related fields before saving
+
         mark_as_paid = serializer.validated_data.pop('mark_as_paid', False)
         payment_method = serializer.validated_data.pop('payment_method', None)
         payment_tracking_number = serializer.validated_data.pop('payment_tracking_number', None)
@@ -146,7 +198,6 @@ class WorkViewSet(viewsets.ModelViewSet):
 
             ProcurementService.record_work_material_usage(work, user=user)
 
-            # Payment is created in the same transaction as the work and stock deduction.
             if amount_paid > 0:
                 Payment.objects.create(
                     work=work,
@@ -154,7 +205,7 @@ class WorkViewSet(viewsets.ModelViewSet):
                     method=payment_method,
                     tracking_number=payment_tracking_number or '',
                     note=payment_note or 'Payment recorded at work creation',
-                    processed_by=user
+                    processed_by=user,
                 )
 
     @action(detail=False, methods=['get'])
@@ -174,8 +225,6 @@ class WorkViewSet(viewsets.ModelViewSet):
             )
         )
 
-        if not self._is_admin_user():
-            works = works.filter(worker=request.user)
         
         # Exclude fully paid works unless explicitly requested
         if not include_fully_paid:
@@ -189,8 +238,6 @@ class WorkViewSet(viewsets.ModelViewSet):
         """Get works grouped by category"""
         category_id = request.query_params.get('category_id')
         works = Work.objects.all()
-        if not self._is_admin_user():
-            works = works.filter(worker=request.user)
         if category_id:
             works = works.filter(category_id=category_id)
         
@@ -201,8 +248,6 @@ class WorkViewSet(viewsets.ModelViewSet):
     def pending(self, request):
         """Get all pending/incomplete works"""
         works = Work.objects.filter(completed=False).select_related('category', 'worker')
-        if not self._is_admin_user():
-            works = works.filter(worker=request.user)
         serializer = WorkSerializer(works, many=True, context={'request': request})
         return Response(serializer.data)
 
@@ -222,8 +267,6 @@ class WorkViewSet(viewsets.ModelViewSet):
             total_payments__lt=F('price')
         )
 
-        if not self._is_admin_user():
-            works = works.filter(worker=request.user)
         
         serializer = WorkSelectSerializer(works, many=True)
         return Response(serializer.data)
@@ -245,8 +288,6 @@ class WorkViewSet(viewsets.ModelViewSet):
             total_payments__lt=F('price')
         )
 
-        if not self._is_admin_user():
-            queryset = queryset.filter(worker=request.user)
 
         if status_filter == 'cleared':
             queryset = queryset.filter(credit_cleared=True)
@@ -267,6 +308,13 @@ class WorkViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Only credit works can be cleared'}, status=status.HTTP_400_BAD_REQUEST)
         if work.credit_cleared:
             return Response({'error': 'This credit work is already cleared'}, status=status.HTTP_400_BAD_REQUEST)
+        # Credit can only be cleared once payments (or an admin write-off) cover it.
+        # Clearing without payment is not allowed; admins use payments/write_off_credit.
+        if work.get_credit_balance() > Decimal('0'):
+            return Response(
+                {'error': 'Credit can only be cleared when payments cover the full balance'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         work.credit_cleared = True
         work.credit_cleared_at = timezone.now()
@@ -435,7 +483,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
     If an employee makes an error, they should create another Payment with a `note` explaining corrections.
     """
-    queryset = Payment.objects.all().select_related('work')
+    queryset = Payment.objects.all().select_related('work', 'stream')
     serializer_class = PaymentSerializer
     permission_classes = [IsOwnerOrAdminForUnsafeMethods]
 
@@ -449,17 +497,200 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset().order_by('-paid_at', '-id')
-        if self._is_admin_user():
-            return queryset
-        return queryset.filter(processed_by=self.request.user)
+        stream = self.request.query_params.get('stream')
+        if stream and stream != 'all':
+            queryset = queryset.filter(stream_id=stream)
+        # Everyone with payments access sees all payments.
+        return queryset
 
     def perform_create(self, serializer):
         # tie payment to the employee creating the record
         user = self.request.user if self.request and self.request.user and self.request.user.is_authenticated else None
         work = serializer.validated_data.get('work')
-        if not self._is_admin_user() and work and work.worker_id != user.id:
-            raise ValidationError({'work': 'Workers can only record payments for their own works'})
-        serializer.save(processed_by=user)
+        auto_clear_credit = serializer.validated_data.pop('auto_clear_credit', False)
+        with transaction.atomic():
+            serializer.save(processed_by=user)
+            if auto_clear_credit and work and work.is_credit and not work.credit_cleared:
+                if work.get_credit_balance() <= Decimal('0'):
+                    work.credit_cleared = True
+                    work.credit_cleared_at = timezone.now()
+                    work.save(update_fields=['credit_cleared', 'credit_cleared_at'])
+
+    @action(detail=False, methods=['post'])
+    def send_debt_reminder(self, request):
+        """Send the customer an SMS reminder for a credit balance now."""
+        from authentication.sms_backends import is_valid_phone
+        from .sms_service import send_debt_reminder
+
+        work = get_object_or_404(Work, pk=request.data.get('work'))
+        if not work.is_credit or work.get_credit_balance() <= 0:
+            return Response({'error': 'This work has no credit balance owed'}, status=status.HTTP_400_BAD_REQUEST)
+        if not is_valid_phone(work.customer_phone):
+            return Response({'error': 'This customer has no valid phone number'}, status=status.HTTP_400_BAD_REQUEST)
+        message = (request.data.get('message') or '').strip()
+        if len(message) > 1600:
+            return Response({'error': 'Message cannot be longer than 1600 characters'}, status=status.HTTP_400_BAD_REQUEST)
+        log = send_debt_reminder(
+            work, user=request.user, message=message or None,
+            idempotency_key=request.data.get('idempotency_key') or None,
+        )
+        return sms_log_response(log)
+
+    @action(detail=False, methods=['get'])
+    def debt_reminder_preview(self, request):
+        """The reminder text that would be sent for a credit work, for editing before sending."""
+        from .sms_service import build_debt_reminder_message
+
+        work = get_object_or_404(Work, pk=request.query_params.get('work'))
+        return Response({
+            'work': work.id,
+            'phone': work.customer_phone,
+            'message': build_debt_reminder_message(work),
+        })
+
+    @action(detail=False, methods=['get'])
+    def credit_owed(self, request):
+        """
+        Credit works with what the customer owes, for the Payments > Credit owed tab.
+        ?status=pending (default, not yet cleared) | cleared | all
+        """
+        from django.db.models import OuterRef, Subquery
+        status_filter = request.query_params.get('status', 'pending').lower()
+
+        paid_sq = (
+            Payment.objects.filter(work=OuterRef('pk')).values('work')
+            .annotate(total=Sum('amount')).values('total')
+        )
+        written_sq = (
+            CreditWriteOff.objects.filter(work=OuterRef('pk')).values('work')
+            .annotate(total=Sum('amount')).values('total')
+        )
+        money = DecimalField(max_digits=12, decimal_places=2)
+        works = Work.objects.filter(is_credit=True).select_related('stream').annotate(
+            paid_total=Coalesce(Subquery(paid_sq, output_field=money), Value(0), output_field=money),
+            written_off_total=Coalesce(Subquery(written_sq, output_field=money), Value(0), output_field=money),
+        ).order_by('created_at')
+        # One shared list across streams; optionally narrowed to one stream.
+        stream_param = request.query_params.get('stream')
+        if stream_param and stream_param != 'all':
+            works = works.filter(stream_id=stream_param)
+
+
+        today = timezone.localdate()
+        rows = []
+        for w in works:
+            balance = max(w.price - w.paid_total - w.written_off_total, Decimal('0'))
+            # "Cleared" means nothing is owed. Works cleared with the old button while a
+            # balance remained (before this change) are still owed, so they stay Pending /
+            # Partly paid until paid or written off.
+            if balance <= 0:
+                credit_status = 'cleared'
+            elif w.paid_total > 0:
+                credit_status = 'partly_paid'
+            else:
+                credit_status = 'pending'
+            if status_filter == 'cleared' and credit_status != 'cleared':
+                continue
+            if status_filter not in ('cleared', 'all') and credit_status == 'cleared':
+                continue
+            is_settled = credit_status == 'cleared'
+            end_date = timezone.localtime(w.credit_cleared_at).date() if (is_settled and w.credit_cleared_at) else today
+            rows.append({
+                'id': w.id,
+                'title': w.title,
+                'stream': w.stream_id,
+                'stream_name': w.stream.name,
+                'stream_color': w.stream.color,
+                'customer_name': w.customer_name,
+                'customer_phone': w.customer_phone,
+                'price': w.price,
+                'amount_paid': w.paid_total,
+                'written_off': w.written_off_total,
+                'balance': balance,
+                'credit_status': credit_status,
+                # Paid in full but saved without auto-clear: can be cleared without writing off.
+                'needs_clearing': balance <= 0 and not w.credit_cleared,
+                'credit_cleared_at': w.credit_cleared_at,
+                'due_date': w.due_date,
+                'last_reminder_sent_at': w.last_reminder_sent_at,
+                'reminder_count': w.reminder_count,
+                'is_overdue': bool(w.due_date and balance > 0 and w.due_date < today),
+                'created_at': w.created_at,
+                'days_outstanding': (end_date - timezone.localtime(w.created_at).date()).days,
+            })
+        return Response(rows)
+
+    @action(detail=False, methods=['post'])
+    def clear_paid_credit(self, request):
+        """
+        Clear a credit work whose payments already cover the full balance (payment
+        recorded with auto-clear off). Payments access is enough; nothing is written off.
+        """
+        work = get_object_or_404(Work, pk=request.data.get('work'))
+        if not work.is_credit:
+            return Response({'work': 'Only credit works can be cleared'}, status=status.HTTP_400_BAD_REQUEST)
+        if work.get_credit_balance() > Decimal('0'):
+            return Response(
+                {'work': 'Credit can only be cleared when payments cover the full balance'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not work.credit_cleared:
+            work.credit_cleared = True
+            work.credit_cleared_at = timezone.now()
+            work.save(update_fields=['credit_cleared', 'credit_cleared_at'])
+        return Response({'work': work.id, 'credit_cleared': True})
+
+    @action(detail=False, methods=['get'])
+    def payable_works(self, request):
+        """
+        Works that can take a payment from the "New payment" form. Same rules as
+        works/unpaid_works, but under payments access so cashier-only staff can use it.
+        Credit works are paid from the "Credit owed" tab, and written-off works are excluded.
+        """
+        works = Work.objects.select_related('category').filter(
+            Q(is_credit=False) | Q(credit_cleared=True)
+        ).exclude(credit_write_offs__isnull=False).annotate(
+            total_payments=Coalesce(
+                Sum('payments__amount'),
+                Value(0),
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            )
+        ).filter(total_payments__lt=F('price'))
+
+
+        return Response(WorkSelectSerializer(works, many=True).data)
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAdminUser])
+    def write_off_credit(self, request):
+        """
+        Admin only: write off the remaining balance on a credit work and clear it.
+        Recorded as a CreditWriteOff, not a Payment, so it is never counted as cash received.
+        """
+        work = get_object_or_404(Work, pk=request.data.get('work'))
+        note = (request.data.get('note') or '').strip()
+        if not note:
+            return Response({'note': 'A note is required to write off a balance'}, status=status.HTTP_400_BAD_REQUEST)
+        if not work.is_credit:
+            return Response({'work': 'Only credit works can be written off'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            balance = work.get_credit_balance()
+            if balance <= 0:
+                return Response({'work': 'Nothing is owed on this work'}, status=status.HTTP_400_BAD_REQUEST)
+            write_off = CreditWriteOff.objects.create(
+                work=work, amount=balance, note=note, created_by=request.user
+            )
+            work.credit_cleared = True
+            work.credit_cleared_at = timezone.now()
+            work.save(update_fields=['credit_cleared', 'credit_cleared_at'])
+
+        return Response({
+            'work': work.id,
+            'written_off': balance,
+            'write_off_id': write_off.id,
+            'stream': write_off.stream_id,
+            'note': note,
+        })
 
 
 class EmployeeProfileViewSet(viewsets.ModelViewSet):
@@ -499,55 +730,128 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(serializer.data)
 
 
+def _stream_param(request):
+    """Selected stream id from ?stream=, or None for All."""
+    value = request.query_params.get('stream')
+    if not value or value == 'all':
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise ValidationError({'stream': 'Invalid stream'})
+
+
+def stream_breakdown(works=None, payments=None, expenses=None):
+    """
+    Works, payments received, expenses and net per stream, plus Shared expenses and the
+    combined total. Optional querysets narrow the inputs (e.g. to a date range).
+    """
+    works = Work.objects.all() if works is None else works
+    payments = Payment.objects.all() if payments is None else payments
+    expenses = DailyExpense.objects.all() if expenses is None else expenses
+
+    work_counts = dict(works.values('stream').annotate(n=Count('id')).values_list('stream', 'n'))
+    paid = dict(payments.values('stream').annotate(t=Sum('amount')).values_list('stream', 't'))
+    spent = dict(expenses.values('stream').annotate(t=Sum('amount')).values_list('stream', 't'))
+    shared = spent.pop(None, None) or Decimal('0')
+
+    used = set(work_counts) | set(paid) | set(spent)
+    rows = []
+    for stream in Stream.objects.filter(Q(is_active=True) | Q(id__in=used)).order_by('display_order', 'name'):
+        payments_total = paid.get(stream.id) or Decimal('0')
+        expenses_total = spent.get(stream.id) or Decimal('0')
+        rows.append({
+            'stream': stream.id, 'stream_name': stream.name, 'stream_color': stream.color,
+            'is_active': stream.is_active, 'works': work_counts.get(stream.id, 0),
+            'payments_received': payments_total, 'expenses': expenses_total,
+            'net': payments_total - expenses_total,
+        })
+    total_payments = sum((r['payments_received'] for r in rows), Decimal('0'))
+    total_expenses = sum((r['expenses'] for r in rows), Decimal('0')) + shared
+    return {
+        'streams': rows,
+        'shared_expenses': shared,
+        'combined': {
+            'works': sum(r['works'] for r in rows),
+            'payments_received': total_payments,
+            'expenses': total_expenses,
+            'net': total_payments - total_expenses,
+        },
+    }
+
+
 class AdminDashboardView(APIView):
+    """Admin insights. ?stream=<id> narrows every figure to one stream; by_stream always covers all."""
     permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
-        # Enhanced aggregated stats for admin dashboard
-        # Customer count removed - customer info now part of Work model
-        total_works = Work.objects.count()
-        completed_works = Work.objects.filter(completed=True).count()
-        pending_works = Work.objects.filter(completed=False).count()
-        total_payment_transactions = Payment.objects.count()  # Renamed for clarity
-        total_revenue = Payment.objects.aggregate(total=Sum('amount'))['total'] or 0
-        total_categories = JobCategory.objects.filter(is_active=True).count()
-        
-        # Works by category
+        stream_id = _stream_param(request)
+        works = Work.objects.all()
+        payments = Payment.objects.all()
+        work_filter = Q()
+        payment_filter = Q()
+        if stream_id:
+            works = works.filter(stream_id=stream_id)
+            payments = payments.filter(stream_id=stream_id)
+            work_filter = Q(works__stream_id=stream_id)
+            payment_filter = Q(payments_processed__stream_id=stream_id)
+
+        total_works = works.count()
+        completed_works = works.filter(completed=True).count()
+        pending_works = works.filter(completed=False).count()
+        total_payment_transactions = payments.count()
+        total_revenue = payments.aggregate(total=Sum('amount'))['total'] or 0
+        categories = JobCategory.objects.filter(is_active=True)
+        if stream_id:
+            # Categories in the stream now, or with works recorded under it.
+            categories = categories.filter(Q(stream_id=stream_id) | Q(works__stream_id=stream_id)).distinct()
+        total_categories = categories.count()
+
         works_by_category = (
-            JobCategory.objects.filter(is_active=True)
-            .annotate(works_count=Count('works'))
+            categories.annotate(works_count=Count('works', filter=work_filter, distinct=True))
             .values('id', 'name', 'color', 'works_count')
         )
-        
-        # Payments by employee
+
         payments_by_employee = (
-            User.objects.filter(payments_processed__isnull=False)
-            .annotate(payments_count=Count('payments_processed'), payments_total=Sum('payments_processed__amount'))
+            User.objects.filter(payments_processed__isnull=False, **(
+                {'payments_processed__stream_id': stream_id} if stream_id else {}))
+            .distinct()
+            .annotate(
+                payments_count=Count('payments_processed', filter=payment_filter, distinct=True),
+                payments_total=Sum('payments_processed__amount', filter=payment_filter),
+            )
             .values('id', 'username', 'email', 'payments_count', 'payments_total')
         )
 
-        # Works by employee
+        employee_work_filter = Q(works_done__stream_id=stream_id) if stream_id else Q()
         works_by_employee = (
-            User.objects.filter(works_done__isnull=False)
-            .annotate(works_count=Count('works_done'), completed_works=Count('works_done', filter=Q(works_done__completed=True)))
+            User.objects.filter(works_done__isnull=False, **(
+                {'works_done__stream_id': stream_id} if stream_id else {}))
+            .distinct()
+            .annotate(
+                works_count=Count('works_done', filter=employee_work_filter, distinct=True),
+                completed_works=Count('works_done', filter=employee_work_filter & Q(works_done__completed=True),
+                                      distinct=True),
+            )
             .values('id', 'username', 'email', 'works_count', 'completed_works')
         )
 
-        # Count unique customers from works
-        unique_customers = Work.objects.values('customer_name').distinct().count()
-        
+        unique_customers = works.values('customer_name').distinct().count()
+
         data = {
-            'total_customers': unique_customers,  # Count of unique customer names from works
+            'stream': stream_id,
+            'total_customers': unique_customers,
             'total_works': total_works,
             'completed_works': completed_works,
             'pending_works': pending_works,
-            'total_payment_transactions': total_payment_transactions,  # Clear field name
+            'total_payment_transactions': total_payment_transactions,
             'total_payments': total_payment_transactions,  # Keep for backward compatibility
             'total_revenue': total_revenue,
             'total_categories': total_categories,
             'works_by_category': list(works_by_category),
             'payments_by_employee': list(payments_by_employee),
             'works_by_employee': list(works_by_employee),
+            'by_stream': stream_breakdown(),
         }
         return Response(data)
 
@@ -555,37 +859,43 @@ class AdminDashboardView(APIView):
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def daily_summary(request):
+    """Overview figures. ?stream=<id> narrows every figure to one stream."""
     enforce_worker_feature_access(request, 'works')
-    # Enhanced daily summary implementation
-    from django.utils import timezone
     today = timezone.localdate()
+    stream_id = _stream_param(request)
+    works = Work.objects.all()
+    payments = Payment.objects.all()
+    files = WorkFile.objects.all()
+    if stream_id:
+        works = works.filter(stream_id=stream_id)
+        payments = payments.filter(stream_id=stream_id)
+        files = files.filter(work__stream_id=stream_id)
     
-    total_works_done = Work.objects.filter(created_at__date=today, completed=True).count()
-    incomplete_works = Work.objects.filter(completed=False).count()
-    new_works_today = Work.objects.filter(created_at__date=today).count()
+    total_works_done = works.filter(created_at__date=today, completed=True).count()
+    incomplete_works = works.filter(completed=False).count()
+    new_works_today = works.filter(created_at__date=today).count()
     
-    # Revenue for works CREATED today only (not all payments made today)
-    works_created_today = Work.objects.filter(created_at__date=today)
-    revenue_today = Payment.objects.filter(work__in=works_created_today).aggregate(total=Sum('amount'))['total'] or 0
+    # Revenue = payments RECEIVED today (by payment date), matching sales reports.
+    # Credit paid later counts on the day the money came in, not the day the work was created.
+    revenue_today = payments.filter(paid_at__date=today).aggregate(total=Sum('amount'))['total'] or 0
     
-    files_uploaded_today = WorkFile.objects.filter(uploaded_at__date=today).count()
+    files_uploaded_today = files.filter(uploaded_at__date=today).count()
     
     # Count unique customers with works today
-    customers_today = Work.objects.filter(created_at__date=today).values('customer_name').distinct().count()
+    customers_today = works.filter(created_at__date=today).values('customer_name').distinct().count()
     
-    # Calculate total revenue (all-time) and monthly revenue
-    total_revenue_all_time = Payment.objects.aggregate(total=Sum('amount'))['total'] or 0
+    total_revenue_all_time = payments.aggregate(total=Sum('amount'))['total'] or 0
     
-    # Calculate this month's revenue (for works CREATED this month, not payments made this month)
+    # This month's revenue = payments received this month (by payment date).
     month_start = today.replace(day=1)
-    works_created_this_month = Work.objects.filter(
-        created_at__date__gte=month_start,
-        created_at__date__lte=today
-    )
-    revenue_this_month = Payment.objects.filter(work__in=works_created_this_month).aggregate(total=Sum('amount'))['total'] or 0
+    revenue_this_month = payments.filter(
+        paid_at__date__gte=month_start,
+        paid_at__date__lte=today,
+    ).aggregate(total=Sum('amount'))['total'] or 0
     
     return Response({
         'date': str(today),
+        'stream': stream_id,
         'total_works_done': total_works_done,
         'incomplete_works': incomplete_works,
         'new_works_today': new_works_today,
@@ -606,26 +916,33 @@ def daily_summary(request):
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def work_statistics(request):
-    """Get work statistics by category and status"""
+    """Get work statistics by category and status. ?stream=<id> narrows to one stream."""
     enforce_worker_feature_access(request, 'works')
-    # Works by category
+    stream_id = _stream_param(request)
+    works = Work.objects.all()
+    categories = JobCategory.objects.filter(is_active=True)
+    work_q = Q()
+    if stream_id:
+        works = works.filter(stream_id=stream_id)
+        categories = categories.filter(Q(stream_id=stream_id) | Q(works__stream_id=stream_id)).distinct()
+        work_q = Q(works__stream_id=stream_id)
+
     category_stats = (
-        JobCategory.objects.filter(is_active=True)
-        .annotate(
-            total_works=Count('works'),
-            completed_works=Count('works', filter=Q(works__completed=True)),
-            pending_works=Count('works', filter=Q(works__completed=False)),
-            total_revenue=Sum('works__payments__amount')
+        categories.annotate(
+            total_works=Count('works', filter=work_q, distinct=True),
+            completed_works=Count('works', filter=work_q & Q(works__completed=True), distinct=True),
+            pending_works=Count('works', filter=work_q & Q(works__completed=False), distinct=True),
+            total_revenue=Sum('works__payments__amount', filter=work_q),
         )
         .values('id', 'name', 'color', 'total_works', 'completed_works', 'pending_works', 'total_revenue')
     )
     
-    # Overall statistics
-    total_works = Work.objects.count()
-    completed_works = Work.objects.filter(completed=True).count()
-    pending_works = Work.objects.filter(completed=False).count()
+    total_works = works.count()
+    completed_works = works.filter(completed=True).count()
+    pending_works = works.filter(completed=False).count()
     
     return Response({
+        'stream': stream_id,
         'overall': {
             'total_works': total_works,
             'completed_works': completed_works,
@@ -739,10 +1056,11 @@ class DailySalesReportViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN
             )
         
-        # Build report strictly from payments received on the report date
+        # Build report strictly from payments received on the report date, grouped by the
+        # stream stored on each payment (not the category's current stream) and category.
         payments_for_date = Payment.objects.filter(
             paid_at__date=report.date
-        ).select_related('work__category')
+        ).select_related('work__category', 'stream')
 
         category_data = {}
         for payment in payments_for_date:
@@ -750,24 +1068,27 @@ class DailySalesReportViewSet(viewsets.ModelViewSet):
             category = work.category or JobCategory.objects.get_or_create(
                 name='Uncategorized', defaults={'description': 'Default category for uncategorized works'}
             )[0]
+            key = (payment.stream_id, category.id)
             
-            if category.id not in category_data:
-                category_data[category.id] = {
+            if key not in category_data:
+                category_data[key] = {
                     'category': category,
+                    'stream': payment.stream,
                     'work_ids': set(),
                     'total_amount': 0,
                     'payments_received': 0
                 }
 
-            category_data[category.id]['work_ids'].add(work.id)
-            category_data[category.id]['total_amount'] += payment.amount
-            category_data[category.id]['payments_received'] += payment.amount
+            category_data[key]['work_ids'].add(work.id)
+            category_data[key]['total_amount'] += payment.amount
+            category_data[key]['payments_received'] += payment.amount
 
         # Non-destructive sync: keep existing draft lines instead of clearing them.
         for data in category_data.values():
             DailySalesReportItem.objects.update_or_create(
                 report=report,
                 category=data['category'],
+                stream=data['stream'],
                 defaults={
                     'total_works': len(data['work_ids']),
                     'total_amount': data['total_amount'],
@@ -775,7 +1096,9 @@ class DailySalesReportViewSet(viewsets.ModelViewSet):
                 },
             )
         
-        # Recalculate report totals
+        # Recalculate report totals. get_object() prefetched report_items before the
+        # sync above, so drop that cache or totals would be computed from stale lines.
+        report._prefetched_objects_cache = {}
         report.calculate_totals()
         report.save()
         
@@ -1033,6 +1356,31 @@ def sales_report_summary(request):
     total_expenses_this_month = monthly_reports.aggregate(total=Sum('total_expenses'))['total'] or 0
     total_outstanding_this_month = monthly_reports.aggregate(total=Sum('total_outstanding'))['total'] or 0
     
+    # Per-stream breakdown for the month (report lines carry the payment's stream; null expense = Shared)
+    by_stream = {}
+    for row in DailySalesReportItem.objects.filter(report__in=monthly_reports).values(
+            'stream', 'stream__name', 'stream__color', 'stream__display_order').annotate(
+            payments=Sum('payments_received'), sales=Sum('total_amount')):
+        by_stream[row['stream']] = {
+            'stream': row['stream'], 'stream_name': row['stream__name'], 'stream_color': row['stream__color'],
+            'order': row['stream__display_order'], 'payments_received': row['payments'] or 0,
+            'sales': row['sales'] or 0, 'expenses': 0,
+        }
+    shared_expenses_this_month = 0
+    for row in DailyExpense.objects.filter(report__in=monthly_reports).values(
+            'stream', 'stream__name', 'stream__color', 'stream__display_order').annotate(total=Sum('amount')):
+        if row['stream'] is None:
+            shared_expenses_this_month = row['total'] or 0
+            continue
+        entry = by_stream.setdefault(row['stream'], {
+            'stream': row['stream'], 'stream_name': row['stream__name'], 'stream_color': row['stream__color'],
+            'order': row['stream__display_order'], 'payments_received': 0, 'sales': 0, 'expenses': 0,
+        })
+        entry['expenses'] = row['total'] or 0
+    stream_breakdown = sorted(by_stream.values(), key=lambda e: (e.pop('order'), e['stream_name']))
+    for entry in stream_breakdown:
+        entry['net'] = entry['payments_received'] - entry['expenses']
+
     # Recent reports
     recent_reports = base_queryset.order_by('-date')[:5]
     recent_serializer = DailySalesReportSerializer(recent_reports, many=True, context={'request': request})
@@ -1052,6 +1400,8 @@ def sales_report_summary(request):
         'total_expenses_this_month': total_expenses_this_month,
         'total_outstanding_this_month': total_outstanding_this_month,
         'total_outstanding': total_outstanding_this_month,  # Frontend expects this field
+        'by_stream_this_month': stream_breakdown,
+        'shared_expenses_this_month': shared_expenses_this_month,
         'statistics': {
             'total_reports': total_reports,
             'submitted_reports': submitted_reports,
@@ -1195,14 +1545,21 @@ class PendingStockAdjustmentViewSet(viewsets.ModelViewSet):
         enforce_worker_feature_access(request, 'inventory')
 
     def get_queryset(self):
-        """Admins see all, staff see only their own"""
-        if self.request.user.is_admin:
-            return PendingStockAdjustment.objects.select_related('material', 'submitted_by', 'reviewed_by').all()
-        return PendingStockAdjustment.objects.filter(submitted_by=self.request.user).select_related('material')
+        """Everyone with inventory access sees all restock requests."""
+        return PendingStockAdjustment.objects.select_related('material', 'submitted_by', 'reviewed_by').all()
+
+    def check_object_permissions(self, request, obj):
+        # Requests are visible to all, but only the submitter or an admin may change or delete one.
+        super().check_object_permissions(request, obj)
+        if request.method not in permissions.SAFE_METHODS and not is_admin_user(request.user) \
+                and obj.submitted_by_id != request.user.id:
+            raise PermissionDenied('Only the person who submitted this request or an admin can change it')
 
     def perform_create(self, serializer):
-        """Set submitted_by to current user"""
-        serializer.save(submitted_by=self.request.user)
+        """Set submitted_by to current user and alert admins that a restock request needs review."""
+        adjustment = serializer.save(submitted_by=self.request.user)
+        from .notification_service import send_restock_request_notification
+        send_restock_request_notification(adjustment)
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAdminUser])
     def approve(self, request, pk=None):
@@ -1433,6 +1790,38 @@ class ProcurementViewSet(viewsets.ModelViewSet):
         
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAdminUser])
+    def cancel(self, request, pk=None):
+        """Reject a pending procurement from the Restock screen. A reason is required."""
+        procurement = self.get_object()
+
+        if procurement.status != 'pending':
+            return Response(
+                {'error': 'Procurement is not in pending status'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        reason = (request.data.get('rejection_reason') or '').strip()
+        if not reason:
+            return Response({'error': 'rejection_reason is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        procurement.status = 'cancelled'
+        procurement.cancellation_reason = reason
+        procurement.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
+
+        if procurement.created_by_id and procurement.created_by_id != request.user.id:
+            from .notification_service import send_notification
+            send_notification(
+                recipient=procurement.created_by,
+                notification_type='stock_adjustment_rejected',
+                title='Restock request rejected',
+                message=f"Your restock request for {procurement.material.name} was rejected. Reason: {reason}",
+                material=procurement.material,
+                procurement=procurement,
+            )
+
+        return Response(ProcurementSerializer(procurement).data)
+
 
 class JobMaterialViewSet(viewsets.ReadOnlyModelViewSet):
     """ViewSet for viewing job material usage"""
@@ -1497,6 +1886,14 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
             else:
                 queryset = queryset.filter(movement_type=movement_type)
         
+        # Filter by stream: only material used by works of that stream (via the work's stored stream)
+        stream = self.request.query_params.get('stream')
+        if stream and stream != 'all':
+            queryset = queryset.filter(
+                reference_type='job',
+                reference_id__in=Work.objects.filter(stream_id=stream).values('id'),
+            )
+
         # Filter by reference type
         reference_type = self.request.query_params.get('reference_type')
         if reference_type:
@@ -1591,46 +1988,21 @@ class CustomerContactViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['post'])
     def send_bulk_sms(self, request):
-        """Send promotional SMS to selected customers"""
-        from authentication.sms_backends import send_sms
-        
-        contact_ids = request.data.get('contact_ids', [])
-        message = request.data.get('message', '')
-        
+        """Send one promotional SMS to the selected (opted-in) customers in a single Teleconic batch."""
+        from .sms_service import send_marketing_sms
+
+        contact_ids = request.data.get('contact_ids') or []
+        message = (request.data.get('message') or '').strip()
         if not contact_ids:
-            return Response(
-                {'error': 'No contacts selected'}, 
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        if not message.strip():
-            return Response(
-                {'error': 'Message is required'}, 
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Get contacts that can receive marketing
-        contacts = CustomerContact.objects.filter(
-            id__in=contact_ids, 
-            opted_out=False
+            return Response({'error': 'No contacts selected'}, status=status.HTTP_400_BAD_REQUEST)
+        if not message:
+            return Response({'error': 'Message is required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        log = send_marketing_sms(
+            message, contact_ids=contact_ids, user=request.user,
+            idempotency_key=request.data.get('idempotency_key') or None,
         )
-        
-        success_count = 0
-        failed_count = 0
-        
-        for contact in contacts:
-            try:
-                send_sms(contact.phone, message)
-                success_count += 1
-            except Exception:
-                failed_count += 1
-        
-        return Response({
-            'status': 'Bulk SMS sending completed',
-            'success_count': success_count,
-            'failed_count': failed_count,
-            'total_attempted': contacts.count()
-        })
+        return sms_log_response(log)
 
 
 class MarketingMessageViewSet(viewsets.ModelViewSet):
@@ -1676,6 +2048,26 @@ class MarketingMessageViewSet(viewsets.ModelViewSet):
         })
     
     @action(detail=True, methods=['post'])
+    def send(self, request, pk=None):
+        """
+        Send this template to customers by SMS.
+        Body: {"contact_ids": [..]} to target some customers; omit to send to every opted-in customer.
+        """
+        from .sms_service import send_marketing_sms
+
+        template = self.get_object()
+        if not template.is_active:
+            return Response({'error': 'Activate this template before sending it'}, status=status.HTTP_400_BAD_REQUEST)
+        log = send_marketing_sms(
+            template.get_full_message(),
+            contact_ids=request.data.get('contact_ids') or None,
+            marketing_message=template,
+            user=request.user,
+            idempotency_key=request.data.get('idempotency_key') or None,
+        )
+        return sms_log_response(log)
+
+    @action(detail=True, methods=['post'])
     def use_template(self, request, pk=None):
         """Mark template as used (called after sending)"""
         message = self.get_object()
@@ -1700,7 +2092,10 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         """Return notifications for current user only"""
         user = self.request.user
-        queryset = Notification.objects.filter(recipient=user)
+        queryset = Notification.objects.filter(
+            recipient=user,
+            notification_type__in=Notification.ACTIONABLE_TYPES,
+        )
         
         # Filter by read status if specified
         is_read = self.request.query_params.get('is_read', None)
@@ -1750,7 +2145,8 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
         """Get count of unread notifications"""
         count = Notification.objects.filter(
             recipient=request.user,
-            is_read=False
+            is_read=False,
+            notification_type__in=Notification.ACTIONABLE_TYPES,
         ).count()
         return Response({'count': count})
     
@@ -1762,3 +2158,103 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
             {'status': 'Notification deleted'},
             status=status.HTTP_204_NO_CONTENT
         )
+
+
+def sms_log_response(log):
+    """API response for a send: 200 when Teleconic queued it, 502 with the reason otherwise."""
+    data = SMSLogSerializer(log).data
+    if log.status == SMSLog.STATUS_QUEUED:
+        return Response(data, status=status.HTTP_200_OK)
+    return Response({**data, 'error': log.error or 'SMS could not be sent'}, status=status.HTTP_502_BAD_GATEWAY)
+
+
+class SMSLogViewSet(viewsets.ReadOnlyModelViewSet):
+    """Admin: history of customer SMS sends, plus the Teleconic wallet balance."""
+    serializer_class = SMSLogSerializer
+    permission_classes = [permissions.IsAuthenticated, drf_permissions.IsAdminUser]
+
+    def get_queryset(self):
+        queryset = SMSLog.objects.select_related('work', 'marketing_message', 'created_by')
+        params = self.request.query_params
+        if params.get('kind'):
+            queryset = queryset.filter(kind=params['kind'])
+        if params.get('status'):
+            queryset = queryset.filter(status=params['status'])
+        if params.get('work'):
+            queryset = queryset.filter(work_id=params['work'])
+        if params.get('search'):
+            term = params['search'].strip()
+            queryset = queryset.filter(Q(recipients__icontains=term) | Q(message__icontains=term))
+        return queryset
+
+    def list(self, request, *args, **kwargs):
+        try:
+            limit = min(max(int(request.query_params.get('limit', 200)), 1), 1000)
+        except ValueError:
+            limit = 200
+        queryset = self.get_queryset()
+        return Response({
+            'count': queryset.count(),
+            'results': self.get_serializer(queryset[:limit], many=True).data,
+        })
+
+    @action(detail=True, methods=['post'])
+    def resend(self, request, pk=None):
+        from .sms_service import resend
+        return sms_log_response(resend(self.get_object(), user=request.user))
+
+    @action(detail=False, methods=['get'])
+    def templates(self, request):
+        """The automatic messages (work completion, debt reminder) with their placeholders."""
+        from .sms_service import PLACEHOLDERS, TEMPLATE_DEFAULTS, get_template, render_template, sample_context
+
+        rows = []
+        for kind, label in SMSTemplate.KIND_CHOICES:
+            body, enabled = get_template(kind)
+            rows.append({
+                'kind': kind,
+                'label': label,
+                'body': body,
+                'is_enabled': enabled,
+                'default_body': TEMPLATE_DEFAULTS[kind],
+                'preview': render_template(body, sample_context()),
+            })
+        return Response({'templates': rows, 'placeholders': PLACEHOLDERS})
+
+    @action(detail=False, methods=['put', 'post'], url_path=r'templates/(?P<kind>[a-z_]+)')
+    def update_template(self, request, kind=None):
+        from .sms_service import TemplateError, render_template, sample_context, validate_template
+
+        if kind not in dict(SMSTemplate.KIND_CHOICES):
+            return Response({'error': 'Unknown template'}, status=status.HTTP_404_NOT_FOUND)
+        row = SMSTemplate.objects.filter(kind=kind).first()
+        body = request.data.get('body', row.body if row else None)
+        try:
+            body = validate_template(body)
+        except TemplateError as exc:
+            return Response({'body': [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+        enabled = request.data.get('is_enabled', row.is_enabled if row else True)
+        if isinstance(enabled, str):
+            enabled = enabled.lower() in ('1', 'true', 'yes', 'on')
+        row, _ = SMSTemplate.objects.update_or_create(
+            kind=kind, defaults={'body': body, 'is_enabled': bool(enabled), 'updated_by': request.user},
+        )
+        return Response({
+            'kind': kind, 'body': row.body, 'is_enabled': row.is_enabled,
+            'preview': render_template(row.body, sample_context()),
+        })
+
+    @action(detail=False, methods=['post'])
+    def preview(self, request):
+        """Render unsaved template text with example values."""
+        from .sms_service import TemplateError, render_template, sample_context, validate_template
+        try:
+            body = validate_template(request.data.get('body'))
+        except TemplateError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'preview': render_template(body, sample_context())})
+
+    @action(detail=False, methods=['get'])
+    def balance(self, request):
+        from authentication.sms_backends import get_account_balance
+        return Response(get_account_balance())

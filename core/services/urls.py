@@ -5,7 +5,7 @@ from .views import (
     EmployeeProfileViewSet, UserViewSet, WorkerViewSet,
     DailySalesReportViewSet, DailySalesReportItemViewSet, SalesReportNoteViewSet, DailyExpenseViewSet,
     MaterialViewSet, PendingStockAdjustmentViewSet, ProcurementViewSet, JobMaterialViewSet, StockMovementViewSet, MaterialUsageViewSet,
-    CustomerContactViewSet, MarketingMessageViewSet, NotificationViewSet,
+    CustomerContactViewSet, MarketingMessageViewSet, NotificationViewSet, SMSLogViewSet, StreamViewSet,
     daily_summary, work_statistics, sales_report_summary
 )
 from .views import AdminDashboardView
@@ -13,6 +13,7 @@ from .views import AdminDashboardView
 router = DefaultRouter()
 router.register(r'works', WorkViewSet)
 router.register(r'payments', PaymentViewSet)
+router.register(r'streams', StreamViewSet, basename='stream')
 router.register(r'job-categories', JobCategoryViewSet)
 router.register(r'work-files', WorkFileViewSet)
 router.register(r'employees', EmployeeProfileViewSet)
@@ -34,6 +35,7 @@ router.register(r'material-usage', MaterialUsageViewSet, basename='material-usag
 # Customer Contacts & Marketing endpoints
 router.register(r'customer-contacts', CustomerContactViewSet, basename='customer-contact')
 router.register(r'marketing-messages', MarketingMessageViewSet, basename='marketing-message')
+router.register(r'sms', SMSLogViewSet, basename='sms')
 
 # Notification endpoints
 router.register(r'notifications', NotificationViewSet, basename='notification')

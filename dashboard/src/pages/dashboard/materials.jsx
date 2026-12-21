@@ -1,24 +1,17 @@
 import { Helmet } from 'react-helmet-async';
 import { useCallback, useEffect, useState } from 'react';
 
-import Card from '@mui/material/Card';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import MenuItem from '@mui/material/MenuItem';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import TableContainer from '@mui/material/TableContainer';
 import LoadingButton from '@mui/lab/LoadingButton';
 
 import axios, { endpoints } from 'src/utils/axios';
@@ -29,6 +22,9 @@ import { useAuthContext } from 'src/auth/hooks';
 import { isAdmin } from 'src/utils/roles';
 
 import { CONFIG } from 'src/config-global';
+import { ListRow, ListRows } from 'src/components/list-row';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
+import { StatusChip } from 'src/components/status-chip';
 
 // ----------------------------------------------------------------------
 
@@ -82,6 +78,8 @@ export default function MaterialsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useRealtimeUpdate(load, ['material', 'procurement', 'jobmaterial', 'materialusage', 'stockmovement']);
 
   const openCreate = () => {
     setEditId(null);
@@ -167,59 +165,42 @@ export default function MaterialsPage() {
           </Alert>
         )}
 
-        <TableContainer component={Card}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Name</TableCell>
-                <TableCell>Category</TableCell>
-                <TableCell>Unit</TableCell>
-                <TableCell align="right">Stock</TableCell>
-                <TableCell align="right">Reorder</TableCell>
-                <TableCell>Low?</TableCell>
-                {admin && <TableCell align="right">Actions</TableCell>}
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {loading && (
-                <TableRow>
-                  <TableCell colSpan={admin ? 7 : 6}>
-                    Loading…
-                  </TableCell>
-                </TableRow>
-              )}
-              {!loading &&
-                rows.map((r) => (
-                  <TableRow key={r.id} hover>
-                    <TableCell>{r.name}</TableCell>
-                    <TableCell>{r.category}</TableCell>
-                    <TableCell>{r.unit}</TableCell>
-                    <TableCell align="right">{r.current_stock}</TableCell>
-                    <TableCell align="right">{r.reorder_level}</TableCell>
-                    <TableCell>{r.is_low_stock ? 'Yes' : 'No'}</TableCell>
-                    {admin && (
-                      <TableCell align="right">
-                        <Button size="small" onClick={() => openEdit(r)}>
-                          Edit
-                        </Button>
-                        <Button
-                          size="small"
-                          onClick={() => {
-                            setAdjMaterial(r);
-                            setAdjQty('');
-                            setAdjNote('');
-                            setAdjOpen(true);
-                          }}
-                        >
-                          Adjust stock
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <ListRows
+          loading={loading}
+          items={rows}
+          emptyIcon="solar:box-bold-duotone"
+          emptyTitle="No materials yet"
+          emptyDescription="Materials you stock will appear here."
+        >
+          {rows.map((r) => (
+            <ListRow
+              key={r.id}
+              title={r.name}
+              meta={[r.category, `Reorder at ${r.reorder_level} ${r.unit}`].filter(Boolean).join(' · ')}
+              chips={<StatusChip kind="stock" status={r.is_low_stock ? 'low' : 'ok'} />}
+              amount={`${r.current_stock} ${r.unit}`}
+              amountCaption="In stock"
+              actions={
+                admin
+                  ? [
+                      {
+                        label: 'Adjust stock',
+                        icon: 'solar:box-minimalistic-bold-duotone',
+                        onClick: () => {
+                          setAdjMaterial(r);
+                          setAdjQty('');
+                          setAdjNote('');
+                          setAdjOpen(true);
+                        },
+                      },
+                      { label: 'Edit', icon: 'solar:pen-bold', onClick: () => openEdit(r) },
+                    ]
+                  : undefined
+              }
+              inlineActions={2}
+            />
+          ))}
+        </ListRows>
 
         <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
           <DialogTitle>{editId ? 'Edit material' : 'New material'}</DialogTitle>

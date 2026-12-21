@@ -1,5 +1,5 @@
 import { m } from 'framer-motion';
-import { useState, useCallback } from 'react';
+import { useMemo, useState, useEffect, useCallback } from 'react';
 
 import Tab from '@mui/material/Tab';
 import Box from '@mui/material/Box';
@@ -13,6 +13,11 @@ import Typography from '@mui/material/Typography';
 import IconButton from '@mui/material/IconButton';
 
 import { useBoolean } from 'src/hooks/use-boolean';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
+
+import axios, { endpoints } from 'src/utils/axios';
+import { extractErrorMessage } from 'src/utils/extract-error-message';
+import { normalizeListResponse } from 'src/utils/normalize-list-response';
 
 import { Label } from 'src/components/label';
 import { Iconify } from 'src/components/iconify';
@@ -20,33 +25,117 @@ import { varHover } from 'src/components/animate';
 import { Scrollbar } from 'src/components/scrollbar';
 import { CustomTabs } from 'src/components/custom-tabs';
 
+import { useAuthContext } from 'src/auth/hooks';
+
 import { NotificationItem } from './notification-item';
 
 // ----------------------------------------------------------------------
+// The template's notification area, wired to /api/services/notifications/.
+// The backend only returns actionable types (new work, low stock, restock
+// requests and their approval/rejection).
 
-const TABS = [
-  { value: 'all', label: 'All', count: 22 },
-  { value: 'unread', label: 'Unread', count: 12 },
-  { value: 'archived', label: 'Archived', count: 10 },
-];
+const TYPE_META = {
+  new_work: { icon: 'solar:clipboard-add-bold-duotone', category: 'Work' },
+  low_stock: { icon: 'solar:danger-triangle-bold-duotone', category: 'Inventory' },
+  material_request: { icon: 'solar:box-bold-duotone', category: 'Restock' },
+  procurement_created: { icon: 'solar:box-bold-duotone', category: 'Restock' },
+  procurement_delivered: { icon: 'solar:check-circle-bold-duotone', category: 'Restock' },
+  stock_adjustment_approved: { icon: 'solar:check-circle-bold-duotone', category: 'Restock' },
+  stock_adjustment_rejected: { icon: 'solar:close-circle-bold-duotone', category: 'Restock' },
+};
+
+const escapeHtml = (value) =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+// Map an API notification onto the shape NotificationItem renders. The item renders
+// `title` as HTML, so every server value is escaped first.
+const toItem = (n) => {
+  const meta = TYPE_META[n.notification_type] || {
+    icon: 'solar:bell-bing-bold-duotone',
+    category: '',
+  };
+  return {
+    id: n.id,
+    title: `<p><strong>${escapeHtml(n.title || 'Notification')}</strong></p><p>${escapeHtml(n.message)}</p>`,
+    createdAt: n.created_at,
+    category: meta.category,
+    icon: meta.icon,
+    isUnRead: !n.is_read,
+  };
+};
 
 // ----------------------------------------------------------------------
 
-export function NotificationsDrawer({ data = [], sx, ...other }) {
+export function NotificationsDrawer({ sx, ...other }) {
   const drawer = useBoolean();
+  const { authenticated } = useAuthContext();
 
   const [currentTab, setCurrentTab] = useState('all');
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    if (!authenticated) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await axios.get(endpoints.services.notifications);
+      setNotifications(normalizeListResponse(res.data).map(toItem));
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [authenticated]);
+
+  // Load on sign-in so the badge is correct before the drawer is opened,
+  // then refresh whenever the server broadcasts a notification change.
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useRealtimeUpdate(load, ['notification']);
 
   const handleChangeTab = useCallback((event, newValue) => {
     setCurrentTab(newValue);
   }, []);
 
-  const [notifications, setNotifications] = useState(data);
+  const totalUnRead = notifications.filter((item) => item.isUnRead).length;
 
-  const totalUnRead = notifications.filter((item) => item.isUnRead === true).length;
+  const tabs = [
+    { value: 'all', label: 'All', count: notifications.length },
+    { value: 'unread', label: 'Unread', count: totalUnRead },
+    { value: 'read', label: 'Read', count: notifications.length - totalUnRead },
+  ];
 
-  const handleMarkAllAsRead = () => {
-    setNotifications(notifications.map((notification) => ({ ...notification, isUnRead: false })));
+  const visible = useMemo(() => {
+    if (currentTab === 'unread') return notifications.filter((n) => n.isUnRead);
+    if (currentTab === 'read') return notifications.filter((n) => !n.isUnRead);
+    return notifications;
+  }, [notifications, currentTab]);
+
+  const handleMarkAllAsRead = async () => {
+    try {
+      await axios.post(endpoints.services.notificationsMarkAllRead);
+      setNotifications((prev) => prev.map((n) => ({ ...n, isUnRead: false })));
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    }
+  };
+
+  const handleMarkAsRead = async (id) => {
+    try {
+      await axios.post(endpoints.services.notificationMarkRead(id));
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isUnRead: false } : n)));
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    }
   };
 
   const renderHead = (
@@ -66,16 +155,12 @@ export function NotificationsDrawer({ data = [], sx, ...other }) {
       <IconButton onClick={drawer.onFalse} sx={{ display: { xs: 'inline-flex', sm: 'none' } }}>
         <Iconify icon="mingcute:close-line" />
       </IconButton>
-
-      <IconButton>
-        <Iconify icon="solar:settings-bold-duotone" />
-      </IconButton>
     </Stack>
   );
 
   const renderTabs = (
     <CustomTabs variant="fullWidth" value={currentTab} onChange={handleChangeTab}>
-      {TABS.map((tab) => (
+      {tabs.map((tab) => (
         <Tab
           key={tab.value}
           iconPosition="end"
@@ -86,7 +171,7 @@ export function NotificationsDrawer({ data = [], sx, ...other }) {
               variant={((tab.value === 'all' || tab.value === currentTab) && 'filled') || 'soft'}
               color={
                 (tab.value === 'unread' && 'info') ||
-                (tab.value === 'archived' && 'success') ||
+                (tab.value === 'read' && 'success') ||
                 'default'
               }
             >
@@ -100,13 +185,21 @@ export function NotificationsDrawer({ data = [], sx, ...other }) {
 
   const renderList = (
     <Scrollbar>
-      <Box component="ul">
-        {notifications?.map((notification) => (
+      <Box component="ul" sx={{ p: 0, m: 0, listStyle: 'none' }}>
+        {visible.map((notification) => (
           <Box component="li" key={notification.id} sx={{ display: 'flex' }}>
-            <NotificationItem notification={notification} />
+            <NotificationItem
+              notification={notification}
+              onClick={() => notification.isUnRead && handleMarkAsRead(notification.id)}
+            />
           </Box>
         ))}
       </Box>
+      {!visible.length && (
+        <Typography variant="body2" sx={{ p: 2.5, color: error ? 'error.main' : 'text.secondary' }}>
+          {error || (loading ? 'Loading…' : 'No notifications.')}
+        </Typography>
+      )}
     </Scrollbar>
   );
 
@@ -151,8 +244,8 @@ export function NotificationsDrawer({ data = [], sx, ...other }) {
         {renderList}
 
         <Box sx={{ p: 1 }}>
-          <Button fullWidth size="large">
-            View all
+          <Button fullWidth size="large" onClick={drawer.onFalse}>
+            Close
           </Button>
         </Box>
       </Drawer>

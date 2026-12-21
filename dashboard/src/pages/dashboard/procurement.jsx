@@ -29,6 +29,7 @@ import { useAuthContext } from 'src/auth/hooks';
 import { isAdmin } from 'src/utils/roles';
 
 import { CONFIG } from 'src/config-global';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
 
 // ----------------------------------------------------------------------
 
@@ -66,6 +67,8 @@ export default function ProcurementPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useRealtimeUpdate(load, ['material', 'procurement']);
 
   const handleCreate = async () => {
     setSaving(true);

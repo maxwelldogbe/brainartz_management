@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models.functions import Lower
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -13,6 +14,44 @@ def work_file_upload_path(instance, filename):
     # Create path like: work_files/customer_name/work_id/filename
     customer_name = instance.work.customer_name.replace(' ', '_')
     return f'work_files/{customer_name}/{instance.work.id}/{filename}'
+
+
+class Stream(models.Model):
+    """
+    A business line (e.g. General, Picture frames, Large format). Every job category
+    belongs to one stream; works, payments and write-offs copy it when created so later
+    category changes never move history. Inventory is shared across streams.
+    """
+    DEFAULT_NAME = 'General'
+
+    name = models.CharField(max_length=100)
+    color = models.CharField(max_length=7, blank=True, default='', help_text='Hex color for chips and tabs')
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', 'name']
+        constraints = [
+            models.UniqueConstraint(Lower('name'), name='stream_name_unique_ci'),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    @classmethod
+    def get_default(cls):
+        """The General stream, created on first use (used when nothing else applies)."""
+        stream = cls.objects.filter(name__iexact=cls.DEFAULT_NAME).first()
+        if stream is None:
+            stream = cls.objects.create(name=cls.DEFAULT_NAME, display_order=0)
+        return stream
+
+    def has_records(self):
+        return (
+            self.categories.exists() or self.works.exists() or self.payments.exists()
+            or self.expenses.exists() or self.credit_write_offs.exists() or self.report_items.exists()
+        )
 
 
 class JobCategory(models.Model):
@@ -34,9 +73,17 @@ class JobCategory(models.Model):
         'Material', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='job_categories', help_text='Material automatically consumed for this category'
     )
+    stream = models.ForeignKey(
+        Stream, on_delete=models.PROTECT, related_name='categories',
+        help_text='Business line this category belongs to. New works copy it.'
+    )
     send_completion_notification = models.BooleanField(
         default=False, 
         help_text='Send SMS notification to customer when work in this category is completed'
+    )
+    requires_customer_info = models.BooleanField(
+        default=False,
+        help_text='Require a customer name and phone number when creating work in this category'
     )
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
@@ -49,6 +96,11 @@ class JobCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if self.stream_id is None:
+            self.stream = Stream.get_default()
+        super().save(*args, **kwargs)
 
 
 class Work(models.Model):
@@ -82,6 +134,8 @@ class Work(models.Model):
     worker = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, related_name='works_done'
     )
+    # Copied from the category when the work is created; never re-derived afterwards.
+    stream = models.ForeignKey(Stream, on_delete=models.PROTECT, related_name='works')
     created_at = models.DateTimeField(auto_now_add=True)
     completed = models.BooleanField(default=False)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -89,6 +143,9 @@ class Work(models.Model):
     is_credit = models.BooleanField(default=False)
     credit_cleared = models.BooleanField(default=False)
     credit_cleared_at = models.DateTimeField(null=True, blank=True)
+    # Debt payment reminders sent to the customer for an unpaid credit balance
+    last_reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    reminder_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ['-created_at']
@@ -98,6 +155,9 @@ class Work(models.Model):
         return f"{self.title} - {customer}"
 
     def save(self, *args, **kwargs):
+        if self.stream_id is None:
+            category = self.category if self.category_id else None
+            self.stream_id = category.stream_id if category and category.stream_id else Stream.get_default().id
         # Auto-set completed_at when work is marked as completed
         if self.completed and not self.completed_at:
             from django.utils import timezone
@@ -115,6 +175,17 @@ class Work(models.Model):
     def get_remaining_balance(self):
         """Calculate remaining balance for this work"""
         remaining = self.price - self.get_total_payments()
+        return max(remaining, Decimal('0'))
+
+    def get_written_off_total(self):
+        """Credit balance written off by an admin. Not cash: never counted as a payment."""
+        from django.db.models import Sum
+        total = self.credit_write_offs.aggregate(total=Sum('amount'))['total']
+        return total if total is not None else Decimal('0')
+
+    def get_credit_balance(self):
+        """Amount still owed on a credit work after payments and write-offs."""
+        remaining = self.price - self.get_total_payments() - self.get_written_off_total()
         return max(remaining, Decimal('0'))
 
     def is_fully_paid(self):
@@ -214,9 +285,45 @@ class Payment(models.Model):
     )
     # Allow employee to attach a note when creating/correcting a payment
     note = models.TextField(blank=True, null=True)
+    # Copied from the work when the payment is recorded.
+    stream = models.ForeignKey(Stream, on_delete=models.PROTECT, related_name='payments')
+
+    def save(self, *args, **kwargs):
+        if self.stream_id is None:
+            self.stream_id = self.work.stream_id or Stream.get_default().id
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.amount} for {self.work}"
+
+
+class CreditWriteOff(models.Model):
+    """
+    Admin write-off of an unpaid credit balance.
+
+    Kept separate from Payment on purpose: it is not cash received, so sales reports
+    (which are built from Payment.paid_at) never include it.
+    """
+    work = models.ForeignKey(Work, on_delete=models.CASCADE, related_name='credit_write_offs')
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    note = models.TextField(help_text='Required explanation for writing off the balance')
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name='credit_write_offs'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    # Copied from the work, so write-offs report under the same business line.
+    stream = models.ForeignKey(Stream, on_delete=models.PROTECT, related_name='credit_write_offs')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def save(self, *args, **kwargs):
+        if self.stream_id is None:
+            self.stream_id = self.work.stream_id or Stream.get_default().id
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Write-off {self.amount} on {self.work}"
 
 
 class EmployeeProfile(models.Model):
@@ -324,6 +431,9 @@ class DailySalesReportItem(models.Model):
     category = models.ForeignKey(
         JobCategory, on_delete=models.CASCADE, related_name='report_items'
     )
+    # Stream of the payments on this line (a category can appear under two streams
+    # on a day its stream changed).
+    stream = models.ForeignKey(Stream, on_delete=models.PROTECT, related_name='report_items')
     
     # Category totals for the day
     total_works = models.IntegerField(default=0)
@@ -332,12 +442,14 @@ class DailySalesReportItem(models.Model):
     outstanding_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     
     class Meta:
-        unique_together = ['report', 'category']
+        unique_together = ['report', 'category', 'stream']
     
     def __str__(self):
         return f"{self.category.name} - {self.report.date}"
     
     def save(self, *args, **kwargs):
+        if self.stream_id is None:
+            self.stream_id = self.category.stream_id or Stream.get_default().id
         # Auto-calculate outstanding amount
         self.outstanding_amount = self.total_amount - self.payments_received
         super().save(*args, **kwargs)
@@ -382,6 +494,15 @@ class DailyExpense(models.Model):
     recorded_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, related_name='expenses_recorded'
     )
+    # Null means a Shared expense (not tied to one stream). The API requires an explicit choice.
+    stream = models.ForeignKey(
+        Stream, on_delete=models.PROTECT, null=True, blank=True, related_name='expenses',
+        help_text='Stream this expense belongs to; empty = Shared'
+    )
+
+    @property
+    def is_shared(self):
+        return self.stream_id is None
     recorded_at = models.DateTimeField(auto_now_add=True)
     
     class Meta:
@@ -497,6 +618,13 @@ class PendingStockAdjustment(models.Model):
 
     quantity = models.IntegerField(help_text='Quantity to add to stock')
     reason = models.TextField(help_text='Reason for adding stock or creating material')
+    unit_cost = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Optional unit cost supplied with a restock request'
+    )
 
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     submitted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='stock_adjustments_submitted')
@@ -560,6 +688,7 @@ class Procurement(models.Model):
     order_date = models.DateTimeField(default=timezone.now)
     delivery_date = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    cancellation_reason = models.TextField(blank=True, null=True)
     
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='procurements_created')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -759,6 +888,18 @@ class MarketingMessage(models.Model):
 
 class Notification(models.Model):
     """Real-time notifications for work and inventory updates"""
+
+    # Types that need someone to act. Others (work completed/reopened, material
+    # pickup) are no longer created and are hidden from the API for older rows.
+    ACTIONABLE_TYPES = [
+        'new_work',
+        'low_stock',
+        'material_request',
+        'procurement_created',
+        'procurement_delivered',
+        'stock_adjustment_approved',
+        'stock_adjustment_rejected',
+    ]
     
     NOTIFICATION_TYPES = [
         # Work notifications
@@ -832,3 +973,65 @@ class Notification(models.Model):
             self.is_read = True
             self.read_at = timezone.now()
             self.save(update_fields=['is_read', 'read_at'])
+
+
+class SMSLog(models.Model):
+    """One Teleconic send request (one message to one or many recipients)."""
+    KIND_MARKETING = 'marketing'
+    KIND_COMPLETION = 'work_completion'
+    KIND_DEBT_REMINDER = 'debt_reminder'
+    KIND_OTHER = 'other'
+    KIND_CHOICES = [
+        (KIND_MARKETING, 'Marketing'),
+        (KIND_COMPLETION, 'Work completion'),
+        (KIND_DEBT_REMINDER, 'Debt reminder'),
+        (KIND_OTHER, 'Other'),
+    ]
+    STATUS_PENDING = 'pending'
+    STATUS_QUEUED = 'queued'
+    STATUS_FAILED = 'failed'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Pending'),
+        (STATUS_QUEUED, 'Queued at Teleconic'),
+        (STATUS_FAILED, 'Failed'),
+    ]
+
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    message = models.TextField()
+    recipients = models.TextField(help_text='Comma-separated phone numbers')
+    recipients_count = models.PositiveIntegerField(default=0)
+    queued_count = models.PositiveIntegerField(default=0)
+    idempotency_key = models.CharField(max_length=255, unique=True)
+    request_id = models.CharField(max_length=100, blank=True, default='')
+    error = models.TextField(blank=True, default='')
+    work = models.ForeignKey(Work, on_delete=models.SET_NULL, null=True, blank=True, related_name='sms_logs')
+    marketing_message = models.ForeignKey(
+        MarketingMessage, on_delete=models.SET_NULL, null=True, blank=True, related_name='sms_logs'
+    )
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='sms_sent')
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['kind', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} SMS to {self.recipients_count} ({self.status})"
+
+
+class SMSTemplate(models.Model):
+    """Admin-editable wording for the automatic customer SMS. Placeholders use {name} syntax."""
+    KIND_CHOICES = [
+        ('work_completion', 'Work completion'),
+        ('debt_reminder', 'Debt reminder'),
+    ]
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, unique=True)
+    body = models.TextField(max_length=1600)
+    is_enabled = models.BooleanField(default=True)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.get_kind_display()

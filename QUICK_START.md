@@ -45,7 +45,35 @@ python manage.py runserver
 
 ```bash
 cd core
-gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 3
+daphne -b 0.0.0.0 -p 8000 core.asgi:application
+```
+
+Run a Celery worker alongside Daphne in production:
+
+```bash
+cd core
+celery -A core worker --loglevel=info
+```
+
+Run Celery Beat as well. It sends the daily debt payment reminders:
+
+```bash
+cd core
+celery -A core beat --loglevel=info
+```
+
+### Customer SMS (Teleconic)
+
+Add these to `core/.env`. The API key needs the `sms:send` and `balance:read` scopes, and the sender ID must be approved in Teleconic.
+
+```bash
+TELECONIC_API_KEY=your_key
+TELECONIC_SENDER_ID=BrainArtz        # max 11 characters
+SMS_BUSINESS_NAME=BrainArtz          # used in customer messages
+SMS_BUSINESS_PHONE=0240000000        # optional, added to messages
+DEBT_REMINDER_DAYS_BEFORE_DUE=1      # first reminder this many days before the due date
+DEBT_REMINDER_INTERVAL_DAYS=3        # then repeat every N days until paid
+DEBT_REMINDER_HOUR=9                 # time of the daily run (UTC)
 ```
 
 ---
@@ -60,9 +88,36 @@ python manage.py runserver
 
 ### React Dev Server
 ```bash
-cd frontend
+cd dashboard
 npm run dev
 ```
+
+### Live updates and background worker
+
+The dashboard uses authenticated WebSockets for live data refreshes. Start Redis,
+the Django ASGI server, and a Celery worker in separate terminals:
+
+Start Redis using your preferred local service setup before starting these processes.
+
+```bash
+# Terminal 1: from core/
+../myenv/bin/python manage.py runserver 0.0.0.0:8000
+```
+
+```bash
+# Terminal 2: from core/
+../myenv/bin/celery -A core worker --loglevel=info
+```
+
+```bash
+# Terminal 3: from dashboard/
+npm run dev
+```
+
+Work, payment, inventory, and account changes are broadcast to open dashboard
+pages. Completion SMS messages are queued for Celery after the database
+transaction commits. Configure Redis with `REDIS_URL` when the app and worker
+run on different hosts.
 
 ---
 

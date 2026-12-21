@@ -30,7 +30,7 @@ if not SECRET_KEY:
 
 # SECURITY WARNING: don't run with debug turned on in production!
 # Allow DEBUG override from environment
-DEBUG = os.getenv('DJANGO_DEBUG', 'False').lower() in ('1', 'false', 'yes')
+DEBUG = os.getenv('DJANGO_DEBUG', 'False').lower() in ('1', 'true', 'yes', 'on')
 
 # Remove duplicate - moved to bottom of file
 # ALLOWED_HOSTS = [
@@ -95,11 +95,28 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'core.wsgi.application'
 
+# Celery and Channels share Redis. Local development keeps the in-memory
+# channel layer only when REDIS_URL is not configured.
+REDIS_URL = os.getenv(
+    'REDIS_URL',
+    f"redis://{os.getenv('REDIS_HOST', '127.0.0.1')}:{os.getenv('REDIS_PORT', '6379')}/0",
+)
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', REDIS_URL)
+CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', REDIS_URL)
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TASK_TRACK_STARTED = True
+CELERY_TASK_TIME_LIMIT = 300
+CELERY_TASK_SOFT_TIME_LIMIT = 240
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'UTC'
+
 # Channels (WebSocket) Configuration
 ASGI_APPLICATION = 'core.asgi.application'
 
-# Channel Layer Configuration (Redis for production, in-memory for development)
-if DEBUG:
+# Channel Layer Configuration (Redis across processes, memory for local use)
+if DEBUG and 'REDIS_URL' not in os.environ:
     # Use in-memory channel layer for development
     CHANNEL_LAYERS = {
         'default': {
@@ -112,7 +129,7 @@ else:
         'default': {
             'BACKEND': 'channels_redis.core.RedisChannelLayer',
             'CONFIG': {
-                "hosts": [(os.getenv('REDIS_HOST', 'localhost'), int(os.getenv('REDIS_PORT', 6379)))],
+                "hosts": [REDIS_URL],
                 "capacity": 300,
                 "expiry": 60,
             },
@@ -225,17 +242,24 @@ DJOSER = {
     'SEND_ACTIVATION_EMAIL': True,
     'SERIALIZERS': {
     'user_create': 'authentication.serializers.CustomUserCreateSerializer',
-    'user': 'authentication.serializers.UserSerializer',
-    'current_user': 'authentication.serializers.UserSerializer',
+    # Users edit only their own name through djoser; access is admin-managed elsewhere.
+    'user': 'authentication.serializers.SelfUserSerializer',
+    'current_user': 'authentication.serializers.SelfUserSerializer',
     }
 }
 
 # JWT Config
 from datetime import timedelta
 
+# The dashboard renews the short-lived access token in the background with the refresh
+# token. Each renewal issues a new refresh token (rotation), so a signed-in tab stays signed
+# in; a session only ends after JWT_REFRESH_DAYS without any renewal (or on sign out).
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.getenv('JWT_ACCESS_MINUTES', '30'))),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.getenv('JWT_REFRESH_DAYS', '1'))),
+    'ROTATE_REFRESH_TOKENS': True,
+    # Record sign-ins so Account settings can show the last one.
+    'UPDATE_LAST_LOGIN': True,
 }
 
 AUTH_USER_MODEL = 'authentication.User'
@@ -247,11 +271,32 @@ DEFAULT_FROM_EMAIL = os.getenv('DJANGO_DEFAULT_FROM_EMAIL', 'admin@shopmanager.c
 
 # SMS Settings - Teleconic API Configuration
 TELECONIC_API_KEY = os.getenv('TELECONIC_API_KEY')
-TELECONIC_SENDER_ID = os.getenv('TELECONIC_SENDER_ID')
-TELECONIC_API_URL = os.getenv('TELECONIC_API_URL')
+TELECONIC_SENDER_ID = os.getenv('TELECONIC_SENDER_ID')  # approved sender ID, max 11 chars
+TELECONIC_API_URL = os.getenv('TELECONIC_API_URL', 'https://sms.teleconic.com/api/v1')
+
+# Customer SMS content and debt reminder schedule
+SMS_BUSINESS_NAME = os.getenv('SMS_BUSINESS_NAME', 'BrainArtz')
+SMS_BUSINESS_PHONE = os.getenv('SMS_BUSINESS_PHONE', '')
+DEBT_REMINDER_DAYS_BEFORE_DUE = int(os.getenv('DEBT_REMINDER_DAYS_BEFORE_DUE', '1'))
+DEBT_REMINDER_INTERVAL_DAYS = int(os.getenv('DEBT_REMINDER_INTERVAL_DAYS', '3'))
+DEBT_REMINDER_HOUR = int(os.getenv('DEBT_REMINDER_HOUR', '9'))
+
+from celery.schedules import crontab  # noqa: E402
+
+CELERY_BEAT_SCHEDULE = {
+    'daily-debt-reminders': {
+        'task': 'services.send_debt_reminders',
+        'schedule': crontab(hour=DEBT_REMINDER_HOUR, minute=0),
+    },
+}
 
 # Hosts - Allow both localhost and 127.0.0.1 for development and production
 ALLOWED_HOSTS = [host.strip() for host in os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if host.strip()]
+
+# Public address of the dashboard, used in links sent by SMS (e.g. worker invitations).
+# Set it in production, e.g. DJANGO_FRONTEND_URL=https://app.example.com. When unset, the
+# address the admin is using (an allowed CORS origin) is used, then this server's own.
+FRONTEND_URL = os.getenv('DJANGO_FRONTEND_URL', '').strip().rstrip('/')
 
 # CORS / CSRF origins for local dashboard development.
 default_origins = 'http://localhost:3031,http://127.0.0.1:3031,http://localhost:5173,http://127.0.0.1:5173'

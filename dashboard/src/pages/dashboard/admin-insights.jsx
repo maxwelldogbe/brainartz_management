@@ -20,11 +20,18 @@ import { extractErrorMessage } from 'src/utils/extract-error-message';
 
 import { CONFIG } from 'src/config-global';
 
+import { StreamChip, ALL_STREAMS } from 'src/components/stream';
+
 // ----------------------------------------------------------------------
 
 const metadata = { title: `Admin insights | Dashboard - ${CONFIG.appName}` };
 
-export default function AdminInsightsPage() {
+// Admin-only insight content. Rendered as the "Insights" tab on the Overview screen;
+// the standalone route was retired (it now redirects to /dashboard?tab=insights).
+const money = (value) =>
+  Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function AdminInsightsPanel({ stream = ALL_STREAMS }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
 
@@ -33,7 +40,9 @@ export default function AdminInsightsPage() {
     (async () => {
       setError('');
       try {
-        const res = await axios.get(endpoints.services.adminDashboard);
+        const res = await axios.get(endpoints.services.adminDashboard, {
+          params: stream === ALL_STREAMS ? undefined : { stream },
+        });
         if (!cancelled) setData(res.data);
       } catch (e) {
         if (!cancelled) setError(extractErrorMessage(e));
@@ -42,19 +51,10 @@ export default function AdminInsightsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [stream]);
 
   return (
     <>
-      <Helmet>
-        <title>{metadata.title}</title>
-      </Helmet>
-
-      <Container maxWidth="xl">
-        <Typography variant="h4" sx={{ mb: 2 }}>
-          Admin insights
-        </Typography>
-
         {error && (
           <Alert severity="error" sx={{ mb: 2 }}>
             {error}
@@ -93,6 +93,57 @@ export default function AdminInsightsPage() {
                 </CardContent>
               </Card>
             </Stack>
+
+            {data.by_stream && (
+              <Card>
+                <CardHeader title="By stream" subheader="All streams, regardless of the selection above" />
+                <TableContainer>
+                  <Table size="small">
+                    <TableHead>
+                      <TableRow>
+                        <TableCell>Stream</TableCell>
+                        <TableCell align="right">Works</TableCell>
+                        <TableCell align="right">Payments received</TableCell>
+                        <TableCell align="right">Expenses</TableCell>
+                        <TableCell align="right">Net</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {data.by_stream.streams.map((row) => (
+                        <TableRow key={row.stream}>
+                          <TableCell>
+                            <StreamChip
+                              name={row.is_active ? row.stream_name : `${row.stream_name} (inactive)`}
+                              color={row.stream_color}
+                            />
+                          </TableCell>
+                          <TableCell align="right">{row.works}</TableCell>
+                          <TableCell align="right">{money(row.payments_received)}</TableCell>
+                          <TableCell align="right">{money(row.expenses)}</TableCell>
+                          <TableCell align="right">{money(row.net)}</TableCell>
+                        </TableRow>
+                      ))}
+                      <TableRow>
+                        <TableCell>
+                          <StreamChip shared />
+                        </TableCell>
+                        <TableCell align="right">-</TableCell>
+                        <TableCell align="right">-</TableCell>
+                        <TableCell align="right">{money(data.by_stream.shared_expenses)}</TableCell>
+                        <TableCell align="right">{money(-Number(data.by_stream.shared_expenses || 0))}</TableCell>
+                      </TableRow>
+                      <TableRow sx={{ '& td': { fontWeight: 'fontWeightSemiBold' } }}>
+                        <TableCell>Combined</TableCell>
+                        <TableCell align="right">{data.by_stream.combined.works}</TableCell>
+                        <TableCell align="right">{money(data.by_stream.combined.payments_received)}</TableCell>
+                        <TableCell align="right">{money(data.by_stream.combined.expenses)}</TableCell>
+                        <TableCell align="right">{money(data.by_stream.combined.net)}</TableCell>
+                      </TableRow>
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </Card>
+            )}
 
             <Card>
               <CardHeader title="Works by category" />
@@ -170,6 +221,22 @@ export default function AdminInsightsPage() {
             </Card>
           </Stack>
         )}
+    </>
+  );
+}
+
+export default function AdminInsightsPage() {
+  return (
+    <>
+      <Helmet>
+        <title>{metadata.title}</title>
+      </Helmet>
+
+      <Container maxWidth="xl">
+        <Typography variant="h4" sx={{ mb: 2 }}>
+          Admin insights
+        </Typography>
+        <AdminInsightsPanel />
       </Container>
     </>
   );

@@ -6,7 +6,7 @@ import { JwtSignUpView } from 'src/auth/view/jwt';
 
 // ----------------------------------------------------------------------
 
-const metadata = { title: `Sign up | Jwt - ${CONFIG.appName}` };
+const metadata = { title: `Join the team - ${CONFIG.appName}` };
 
 export default function Page() {
   return (

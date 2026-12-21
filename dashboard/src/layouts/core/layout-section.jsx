@@ -1,6 +1,8 @@
 import Box from '@mui/material/Box';
 import GlobalStyles from '@mui/material/GlobalStyles';
 
+import { TOKENS } from 'src/theme/tokens';
+
 import { layoutClasses } from '../classes';
 
 // ----------------------------------------------------------------------
@@ -21,8 +23,8 @@ export function LayoutSection({
           '--layout-nav-mobile-width': '320px',
           '--layout-header-blur': '8px',
           '--layout-header-zIndex': 1100,
-          '--layout-header-mobile-height': '64px',
-          '--layout-header-desktop-height': '72px',
+          '--layout-header-mobile-height': `${TOKENS.header.mobile}px`,
+          '--layout-header-desktop-height': `${TOKENS.header.desktop}px`,
           ...cssVars,
         },
       }}

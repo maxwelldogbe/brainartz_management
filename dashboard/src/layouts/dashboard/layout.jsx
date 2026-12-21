@@ -17,19 +17,19 @@ import { NavMobile } from './nav-mobile';
 import { layoutClasses } from '../classes';
 import { NavVertical } from './nav-vertical';
 import { NavHorizontal } from './nav-horizontal';
-import { _account } from '../config-nav-account';
+import { _account, _accountAdmin } from '../config-nav-account';
 import { Searchbar } from '../components/searchbar';
 import { MenuButton } from '../components/menu-button';
 import { LayoutSection } from '../core/layout-section';
 import { HeaderSection } from '../core/header-section';
-import dashboardNavData from '../config-nav-dashboard';
+import dashboardNavData, { adminNavData } from '../config-nav-dashboard';
 import { StyledDivider, useNavColorVars } from './styles';
 import { AccountDrawer } from '../components/account-drawer';
 import { SettingsButton } from '../components/settings-button';
 import { LanguagePopover } from '../components/language-popover';
 import { ContactsPopover } from '../components/contacts-popover';
 import workerDashboardNavData from '../config-nav-dashboard-worker';
-import { ShopNotificationsDrawer } from '../components/shop-notifications-drawer';
+import { NotificationsDrawer } from '../components/notifications-drawer';
 
 // ----------------------------------------------------------------------
 
@@ -47,6 +47,8 @@ function DashboardLayout({ sx, children, header, data }) {
 
   const roleBasedNavData = user?.role === 'admin' ? dashboardNavData : workerDashboardNavData;
   const navData = data?.nav ?? roleBasedNavData;
+  const isAdminUser = user?.role === 'admin';
+  const searchData = isAdminUser && !data?.nav ? [...navData, ...adminNavData] : navData;
   const navSlotProps = {
     currentRole: user?.role,
     workerPermissions: user?.worker_permissions,
@@ -143,7 +145,7 @@ function DashboardLayout({ sx, children, header, data }) {
             rightArea: (
               <Box display="flex" alignItems="center" gap={{ xs: 0, sm: 0.75 }}>
                 {/* -- Searchbar -- */}
-                <Searchbar data={navData} />
+                <Searchbar data={searchData} />
                 {/* -- Language popover -- */}
                 <LanguagePopover
                   data={[
@@ -155,13 +157,13 @@ function DashboardLayout({ sx, children, header, data }) {
                   ]}
                 />
                 {/* -- Notifications popover -- */}
-                <ShopNotificationsDrawer />
+                <NotificationsDrawer />
                 {/* -- Contacts popover -- */}
                 <ContactsPopover data={_contacts} />
                 {/* -- Settings button -- */}
                 <SettingsButton />
                 {/* -- Account drawer -- */}
-                <AccountDrawer data={_account} />
+                <AccountDrawer data={_account} adminSections={isAdminUser ? _accountAdmin : []} />
               </Box>
             ),
           }}
