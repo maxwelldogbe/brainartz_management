@@ -1,14 +1,46 @@
+import logging
+
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
+from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
-from .models import Work, CustomerContact, Material, MaterialUsage, Procurement
+from .models import Work, Payment, CustomerContact, Material, MaterialUsage, Procurement
 from django.utils import timezone
 
-# import the SMS sender from authentication app
-from authentication.sms_backends import send_sms
+logger = logging.getLogger(__name__)
 
 # Store previous state for comparison
 _work_pre_save_state = {}
 _procurement_pre_save_state = {}
+
+
+def publish_system_update(resource, action, record_id):
+    """Broadcast a small invalidation event after the database transaction commits."""
+    def publish():
+        try:
+            layer = get_channel_layer()
+            if layer:
+                async_to_sync(layer.group_send)(
+                    'system_updates',
+                    {
+                        'type': 'system_update',
+                        'resource': resource,
+                        'action': action,
+                        'record_id': str(record_id),
+                    },
+                )
+        except Exception:
+            logger.exception('Could not publish %s %s update', resource, action)
+
+    transaction.on_commit(publish)
+
+
+def publish_model_change(sender, instance, created=None, **kwargs):
+    action = 'created' if created is True else 'updated'
+    if created is None:
+        action = 'deleted'
+    publish_system_update(sender._meta.model_name, action, instance.pk)
 
 
 @receiver(post_save, sender=Work)
@@ -67,13 +99,12 @@ def work_pre_save(sender, instance: Work, **kwargs):
 def work_post_save(sender, instance: Work, created, update_fields=None, **kwargs):
     """
     Handle work status changes and send appropriate notifications.
-    Also sends SMS to customers when work is completed (existing functionality).
+    Queues SMS to customers after completion, outside the request/response cycle.
+
+    Only new work assignments create an in-app notification. Completed and reopened
+    works are informational, so they no longer notify (the customer SMS is unchanged).
     """
-    from .notification_service import (
-        send_new_work_notification,
-        send_work_reopened_notification,
-        send_work_completed_notification
-    )
+    from .notification_service import send_new_work_notification
     
     if created:
         if instance.worker:
@@ -87,34 +118,17 @@ def work_post_save(sender, instance: Work, created, update_fields=None, **kwargs
     previous_completed = previous_state.get('completed', False)
     current_completed = instance.completed
     
-    if previous_completed and not current_completed:
-        if instance.worker:
-            send_work_reopened_notification(instance)
-    
-    elif not previous_completed and current_completed:
-        send_work_completed_notification(instance)
-        
-        if (instance.customer_phone and 
-            instance.customer_phone != 'N/A' and
-            instance.category and 
-            instance.category.send_completion_notification):
-            
-            phone = instance.customer_phone
-            work_identifier = instance.title if hasattr(instance, 'title') and instance.title else instance.description[:60]
-            completion_date = instance.completed_at or timezone.now()
-            formatted_date = timezone.localtime(completion_date).strftime('%Y-%m-%d')
-            
-            message = (
-                f"Hello {instance.customer_name},\n\n"
-                f"Great news! Your work '{work_identifier}' has been completed on {formatted_date}.\n\n"
-                f"Thank you for choosing our services. Please contact us if you have any questions.\n\n"
-                f"Best regards,\nThe Team"
-            )
-            
-            try:
-                send_sms(phone, message)
-            except Exception:
-                pass
+    if not previous_completed and current_completed:
+        if (instance.customer_phone and instance.customer_phone != 'N/A' and
+                instance.category and instance.category.send_completion_notification):
+            def enqueue_completion_sms(work_id=instance.pk):
+                try:
+                    from .tasks import send_work_completion_sms
+                    send_work_completion_sms.delay(work_id)
+                except Exception:
+                    logger.exception('Could not queue completion SMS for work %s', work_id)
+
+            transaction.on_commit(enqueue_completion_sms)
     
     if instance.pk in _work_pre_save_state:
         del _work_pre_save_state[instance.pk]
@@ -137,15 +151,6 @@ def check_low_stock(sender, instance: Material, created, **kwargs):
     
     if instance.is_low_stock():
         send_low_stock_notification(instance)
-
-
-@receiver(post_save, sender=MaterialUsage)
-def notify_material_pickup(sender, instance: MaterialUsage, created, **kwargs):
-    """Send notification when materials are picked up"""
-    from .notification_service import send_material_request_notification
-    
-    if created:
-        send_material_request_notification(instance)
 
 
 @receiver(post_save, sender=Procurement)

@@ -77,7 +77,7 @@ export function NavList({ data, depth, render, cssVars, slotProps, enabledRootRe
     }
   }
 
-  if (data.permissions?.length && slotProps?.currentRole === 'worker') {
+  if (data.permissions?.length && slotProps?.currentRole !== 'admin') {
     const granted = Array.isArray(slotProps?.workerPermissions) ? slotProps.workerPermissions : [];
     const allowed = data.permissions.every((permission) => granted.includes(permission));
     if (!allowed) return null;

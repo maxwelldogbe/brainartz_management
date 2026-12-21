@@ -5,12 +5,7 @@ import Card from '@mui/material/Card';
 import Box from '@mui/material/Box';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import Button from '@mui/material/Button';
@@ -18,18 +13,17 @@ import Dialog from '@mui/material/Dialog';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogContent from '@mui/material/DialogContent';
 import DialogActions from '@mui/material/DialogActions';
-import TableContainer from '@mui/material/TableContainer';
 import LoadingButton from '@mui/lab/LoadingButton';
 import MenuItem from '@mui/material/MenuItem';
-import Tooltip from '@mui/material/Tooltip';
 
-import { Iconify } from 'src/components/iconify';
 
 import axios, { endpoints } from 'src/utils/axios';
 import { extractErrorMessage } from 'src/utils/extract-error-message';
 import { normalizeListResponse } from 'src/utils/normalize-list-response';
 
 import { CONFIG } from 'src/config-global';
+import { ListRow, ListRows } from 'src/components/list-row';
+import { StatusChip } from 'src/components/status-chip';
 
 // ----------------------------------------------------------------------
 
@@ -461,81 +455,57 @@ export default function WorkersPage() {
           </Alert>
         )}
 
-        <TableContainer component={Card}>
-          <Table size="small">
-            <TableHead>
-                <TableRow>
-                  <TableCell>Name</TableCell>
-                  <TableCell>Username</TableCell>
-                  <TableCell>Email</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell>Roles</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-            </TableHead>
-            <TableBody>
-              {loading && (
-                <TableRow>
-                  <TableCell colSpan={6}>
-                    Loading…
-                  </TableCell>
-                </TableRow>
-              )}
-              {!loading &&
-                rows.map((r) => (
-                  <TableRow key={r.id} hover>
-                    <TableCell>{r.full_name}</TableCell>
-                    <TableCell>{r.username}</TableCell>
-                    <TableCell>{r.email}</TableCell>
-                    <TableCell>{r.is_active ? 'Active' : 'Restricted'}</TableCell>
-                    <TableCell sx={{ minWidth: 220 }}>
-                      {formatRolesSummary(
-                        roleOptions
-                        .filter((role) =>
-                          (r.worker_roles?.length ? r.worker_roles : [r.worker_role || 'generalist']).includes(role.value)
-                        )
-                        .map((role) => role.label)
-                      )}
-                    </TableCell>
-                    <TableCell align="right">
-                      <Stack direction="row" spacing={1} justifyContent="flex-end">
-                        <Tooltip title="Edit roles">
-                          <LoadingButton
-                            size="small"
-                            variant="outlined"
-                            onClick={() => handleOpenWorkerRoleModal(r)}
-                            startIcon={<Iconify icon="eva:edit-fill" width={18} />}
-                          />
-                        </Tooltip>
-
-                        <Tooltip title={r.is_active ? 'Restrict access' : 'Restore access'}>
-                          <LoadingButton
-                            size="small"
-                            variant="outlined"
-                            color={r.is_active ? 'warning' : 'success'}
-                            loading={workerActionState.id === r.id && workerActionState.type === 'toggle-access'}
-                            onClick={() => handleToggleWorkerAccess(r)}
-                            startIcon={<Iconify icon={r.is_active ? 'eva:lock-fill' : 'eva:unlock-fill'} width={18} />}
-                          />
-                        </Tooltip>
-
-                        <Tooltip title="Delete">
-                          <LoadingButton
-                            size="small"
-                            variant="outlined"
-                            color="error"
-                            loading={workerActionState.id === r.id && workerActionState.type === 'delete'}
-                            onClick={() => handleDeleteWorker(r)}
-                            startIcon={<Iconify icon="eva:trash-2-outline" width={18} />}
-                          />
-                        </Tooltip>
-                      </Stack>
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <ListRows
+          loading={loading}
+          items={rows}
+          emptyIcon="solar:users-group-rounded-bold-duotone"
+          emptyTitle="No staff accounts yet"
+          emptyDescription="Invite a worker to get started."
+        >
+          {rows.map((r) => {
+            const busy = workerActionState.id === r.id;
+            return (
+              <ListRow
+                key={r.id}
+                title={r.full_name || r.username}
+                subtitle={formatRolesSummary(
+                  roleOptions
+                    .filter((role) =>
+                      (r.worker_roles?.length ? r.worker_roles : [r.worker_role || 'generalist']).includes(role.value)
+                    )
+                    .map((role) => role.label)
+                )}
+                meta={[r.username, r.email].filter(Boolean).join(' · ')}
+                chips={
+                  <StatusChip kind="active" status={!!r.is_active} label={r.is_active ? 'Active' : 'Restricted'} />
+                }
+                inlineActions={2}
+                actions={[
+                  {
+                    label: 'Edit roles',
+                    icon: 'eva:edit-fill',
+                    disabled: busy,
+                    onClick: () => handleOpenWorkerRoleModal(r),
+                  },
+                  {
+                    label: r.is_active ? 'Restrict access' : 'Restore access',
+                    icon: r.is_active ? 'eva:lock-fill' : 'eva:unlock-fill',
+                    color: r.is_active ? 'warning' : 'success',
+                    disabled: busy,
+                    onClick: () => handleToggleWorkerAccess(r),
+                  },
+                  {
+                    label: 'Delete',
+                    icon: 'eva:trash-2-outline',
+                    color: 'error',
+                    disabled: busy,
+                    onClick: () => handleDeleteWorker(r),
+                  },
+                ]}
+              />
+            );
+          })}
+        </ListRows>
 
         <Dialog open={roleModalOpen} onClose={handleCloseWorkerRoleModal} fullWidth maxWidth="sm">
           <DialogTitle>Worker details and roles</DialogTitle>

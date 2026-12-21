@@ -1,3 +1,5 @@
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from djoser.serializers import UserCreateSerializer as BaseUserCreateSerializer, UserSerializer as BaseUserSerializer
 from datetime import timedelta
@@ -41,6 +43,51 @@ class CustomUserCreateSerializer(BaseUserCreateSerializer):
     class Meta(BaseUserCreateSerializer.Meta):
         model = User
         fields = ('id', 'email', 'username', 'password', 'is_worker')
+
+
+class InviteRegisterSerializer(serializers.Serializer):
+    """
+    A worker completing their invitation. Email is how they sign in, so it is required:
+    the invite's email when the admin gave one (the view supplies it), else their own.
+    """
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True, default='')
+    username = serializers.CharField(max_length=150)
+    email = serializers.EmailField()
+    password = serializers.CharField(write_only=True, min_length=8, style={'input_type': 'password'})
+    re_password = serializers.CharField(write_only=True, style={'input_type': 'password'})
+
+    def validate_first_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('First name is required')
+        return value
+
+    def validate_last_name(self, value):
+        return value.strip()
+
+    def validate_username(self, value):
+        value = value.strip()
+        if User.objects.filter(username__iexact=value).exists():
+            raise serializers.ValidationError('This username is already taken')
+        return value
+
+    def validate_email(self, value):
+        # Same normalising as every other account (domain lowercased), so sign-in matches.
+        value = User.objects.normalize_email(value.strip())
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError('An account with this email already exists')
+        return value
+
+    def validate(self, attrs):
+        if attrs['password'] != attrs['re_password']:
+            raise serializers.ValidationError({'re_password': 'Passwords do not match'})
+        candidate = User(username=attrs['username'], email=attrs['email'], first_name=attrs['first_name'])
+        try:
+            validate_password(attrs['password'], user=candidate)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({'password': list(exc.messages)})
+        return attrs
 
 
 class ManualEmployeeCreateSerializer(serializers.ModelSerializer):
@@ -151,6 +198,31 @@ class UserSerializer(BaseUserSerializer):
 
     def get_worker_permissions(self, obj):
         return obj.get_worker_permissions()
+
+
+class SelfUserSerializer(UserSerializer):
+    """
+    The djoser user endpoints (/auth/users/me/ and /auth/users/<id>/), where a user edits
+    their own account. Only the name can change here: access (worker flag, roles, active)
+    is managed by admins through the workers screens, never by the user themselves.
+    """
+    date_joined = serializers.DateTimeField(read_only=True)
+    last_login = serializers.DateTimeField(read_only=True)
+    is_active = serializers.BooleanField(read_only=True)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
+
+    class Meta(UserSerializer.Meta):
+        fields = UserSerializer.Meta.fields + ('date_joined', 'last_login')
+        read_only_fields = ('email', 'username', 'is_worker', 'is_active', 'worker_role', 'worker_roles')
+
+    def validate_first_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('First name is required')
+        return value
+
+    def validate_last_name(self, value):
+        return value.strip()
 
 
 class PasswordChangeSerializer(serializers.Serializer):

@@ -2,6 +2,7 @@ import SvgIcon from '@mui/material/SvgIcon';
 import { chipClasses } from '@mui/material/Chip';
 
 import { varAlpha, stylesMode } from '../../styles';
+import { TOKENS } from '../../tokens';
 
 // ----------------------------------------------------------------------
 
@@ -109,6 +110,12 @@ const MuiChip = {
       return { ...styled.colors, ...styled.disabled };
     },
     label: ({ theme }) => ({ fontWeight: theme.typography.fontWeightMedium }),
+    // Compact status chips: 24px high, 12px text.
+    labelSmall: ({ theme }) => ({
+      fontSize: theme.typography.pxToRem(TOKENS.chip.font),
+      paddingLeft: TOKENS.chip.px,
+      paddingRight: TOKENS.chip.px,
+    }),
     icon: { color: 'currentColor' },
     deleteIcon: {
       opacity: 0.48,
@@ -116,7 +123,7 @@ const MuiChip = {
       '&:hover': { opacity: 1, color: 'currentColor' },
     },
     sizeMedium: ({ theme }) => ({ borderRadius: theme.shape.borderRadius * 1.25 }),
-    sizeSmall: ({ theme }) => ({ borderRadius: theme.shape.borderRadius }),
+    sizeSmall: ({ theme }) => ({ height: TOKENS.chip.height, borderRadius: theme.shape.borderRadius }),
     /**
      * @variant filled
      */

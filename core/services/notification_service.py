@@ -24,6 +24,10 @@ def send_notification(recipient, notification_type, title, message, work_order=N
     Returns:
         Created Notification object
     """
+    if notification_type not in Notification.ACTIONABLE_TYPES:
+        # Informational types (work completed/reopened, material pickup) are not stored.
+        return None
+
     try:
         notification = Notification.objects.create(
             recipient=recipient,
@@ -64,7 +68,8 @@ def send_notification(recipient, notification_type, title, message, work_order=N
         
         unread_count = Notification.objects.filter(
             recipient=recipient,
-            is_read=False
+            is_read=False,
+            notification_type__in=Notification.ACTIONABLE_TYPES,
         ).count()
         
         try:
@@ -84,6 +89,14 @@ def send_notification(recipient, notification_type, title, message, work_order=N
         return None
 
 
+def _stream_suffix(work):
+    """' [Stream]' for messages about a work, so staff can see which business line it is in."""
+    try:
+        return f" [{work.stream.name}]" if work.stream_id else ''
+    except Exception:
+        return ''
+
+
 def send_new_work_notification(work):
     """Send notification when new work is created."""
     if not work.worker:
@@ -93,6 +106,7 @@ def send_new_work_notification(work):
     message = f"You have been assigned new work: {work.title}"
     if work.customer_name:
         message += f" for {work.customer_name}"
+    message += _stream_suffix(work)
     
     return send_notification(
         recipient=work.worker,
@@ -112,6 +126,7 @@ def send_work_reopened_notification(work):
     message = f"Work has been reopened: {work.title}"
     if work.customer_name:
         message += f" for {work.customer_name}"
+    message += _stream_suffix(work)
     
     return send_notification(
         recipient=work.worker,
@@ -140,6 +155,7 @@ def send_work_completed_notification(work):
             message += f" by {work.worker.get_full_name() or work.worker.username}"
         if work.customer_name:
             message += f" for {work.customer_name}"
+        message += _stream_suffix(work)
         
         notification = send_notification(
             recipient=supervisor,
@@ -216,6 +232,39 @@ def send_material_request_notification(material_usage):
     return notifications
 
 
+def send_restock_request_notification(adjustment):
+    """
+    Send notification when staff submit a restock (stock adjustment) request.
+    Notifies admins, who need to approve or reject it.
+    """
+    from authentication.models import User
+
+    if adjustment.submitted_by and adjustment.submitted_by.is_admin:
+        return []
+
+    requester = adjustment.submitted_by
+    requester_name = (requester.get_full_name() or requester.username) if requester else "Unknown"
+    material_name = adjustment.get_display_name()
+    unit = adjustment.material_unit if adjustment.adjustment_type == 'new_material' else (
+        adjustment.material.unit if adjustment.material else ''
+    )
+    title = f"Restock request: {material_name}"
+    message = f"{requester_name} requested {adjustment.quantity} {unit} of {material_name}. Reason: {adjustment.reason}"
+
+    notifications = []
+    for admin in User.objects.filter(is_admin=True):
+        notification = send_notification(
+            recipient=admin,
+            notification_type='material_request',
+            title=title,
+            message=message,
+            material=adjustment.material,
+        )
+        if notification:
+            notifications.append(notification)
+    return notifications
+
+
 def send_procurement_created_notification(procurement):
     """
     Send notification when a new procurement order is created.
@@ -249,19 +298,17 @@ def send_procurement_created_notification(procurement):
 def send_procurement_delivered_notification(procurement):
     """
     Send notification when a procurement is marked as delivered.
-    Notifies all workers about new stock availability.
+    Notifies only the person who requested it (their restock request was approved).
     """
-    from authentication.models import User
-    
-    # Get all workers and admins
-    staff = User.objects.filter(is_worker=True) | User.objects.filter(is_admin=True)
-    staff = staff.distinct()
-    
-    title = f"Stock Replenished: {procurement.material.name}"
-    message = f"Procurement delivered: {procurement.quantity_ordered} {procurement.material.unit} of {procurement.material.name}. Material is now available."
+    requester = procurement.created_by
+    if not requester:
+        return []
+
+    title = f"Restock request approved: {procurement.material.name}"
+    message = f"{procurement.quantity_ordered} {procurement.material.unit} of {procurement.material.name} was delivered and added to stock."
     
     notifications = []
-    for user in staff:
+    for user in [requester]:
         notification = send_notification(
             recipient=user,
             notification_type='procurement_delivered',
@@ -367,9 +414,10 @@ def mark_notification_read(notification_id, user):
         group_name = f"notifications_{user.id}"
         unread_count = Notification.objects.filter(
             recipient=user,
-            is_read=False
+            is_read=False,
+            notification_type__in=Notification.ACTIONABLE_TYPES,
         ).count()
-        
+
         async_to_sync(channel_layer.group_send)(
             group_name,
             {

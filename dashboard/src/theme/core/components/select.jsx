@@ -1,4 +1,5 @@
 import SvgIcon from '@mui/material/SvgIcon';
+import { TOKENS } from '../../tokens';
 
 // ----------------------------------------------------------------------
 
@@ -27,6 +28,8 @@ const MuiSelect = {
    * STYLE
    *************************************** */
   styleOverrides: {
+    // Keep selects at the same 36px as text inputs and default buttons.
+    select: { minHeight: TOKENS.input.lineHeight, lineHeight: `${TOKENS.input.lineHeight}px` },
     icon: {
       right: 10,
       width: 18,

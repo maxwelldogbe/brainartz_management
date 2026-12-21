@@ -19,15 +19,16 @@ const ICONS = {
   mail: icon('ic-mail'),
 };
 
+// Non-admin staff. Each item is shown only when the user's roles grant every listed
+// permission (see components/nav-section). Profile lives in the account menu.
+// Admin-only screens (History, Job categories, Workers, Marketing) never appear here.
 const workerNavData = [
   {
     subheader: 'Workspace',
     items: [
       { title: 'Overview', path: paths.dashboard.root, icon: ICONS.dashboard },
       { title: 'Works', path: paths.dashboard.works, icon: ICONS.order, permissions: [WORKER_FEATURE.WORKS] },
-      { title: 'Credit works', path: paths.dashboard.creditWorks, icon: ICONS.banking, permissions: [WORKER_FEATURE.WORKS] },
       { title: 'Payments', path: paths.dashboard.payments, icon: ICONS.invoice, permissions: [WORKER_FEATURE.PAYMENTS] },
-      { title: 'Profile', path: paths.dashboard.profile, icon: ICONS.user },
     ],
   },
   {
@@ -38,11 +39,7 @@ const workerNavData = [
     subheader: 'Inventory',
     items: [
       { title: 'Materials', path: paths.dashboard.materials, icon: ICONS.product, permissions: [WORKER_FEATURE.INVENTORY] },
-      { title: 'Procurement', path: paths.dashboard.procurement, icon: ICONS.ecommerce, permissions: [WORKER_FEATURE.INVENTORY] },
-      { title: 'Job materials', path: paths.dashboard.jobMaterials, icon: ICONS.order, permissions: [WORKER_FEATURE.INVENTORY] },
-      { title: 'Material pickup', path: paths.dashboard.materialUsage, icon: ICONS.banking, permissions: [WORKER_FEATURE.INVENTORY] },
-      { title: 'Stock movements', path: paths.dashboard.stockMovements, icon: ICONS.analytics, permissions: [WORKER_FEATURE.INVENTORY] },
-      { title: 'Stock adjustment requests', path: paths.dashboard.pendingStock, icon: ICONS.invoice, permissions: [WORKER_FEATURE.INVENTORY] },
+      { title: 'Restock', path: paths.dashboard.restock, icon: ICONS.ecommerce, permissions: [WORKER_FEATURE.INVENTORY] },
     ],
   },
   {

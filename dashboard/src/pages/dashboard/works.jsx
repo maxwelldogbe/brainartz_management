@@ -6,23 +6,25 @@ import Card from '@mui/material/Card';
 import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
 import Button from '@mui/material/Button';
 import Tooltip from '@mui/material/Tooltip';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import IconButton from '@mui/material/IconButton';
 import Typography from '@mui/material/Typography';
-import TableContainer from '@mui/material/TableContainer';
 
 import axios, { endpoints } from 'src/utils/axios';
 
 import { CONFIG } from 'src/config-global';
+import { TOKENS } from 'src/theme/tokens';
 
+import { useToast } from 'src/components/toast';
 import { Iconify } from 'src/components/iconify';
+import { EmptyState } from 'src/components/empty-state';
+import { RowActions } from 'src/components/row-actions';
+import { CardRowsSkeleton } from 'src/components/list-skeleton';
+import { StatusChip, CategoryTag, workPaymentStatus } from 'src/components/status-chip';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
+import { inStream, tabStreams, StreamChip, StreamTabs, useStreams, ALL_STREAMS } from 'src/components/stream';
 import { extractErrorMessage } from 'src/utils/extract-error-message';
 import CreateWorkWizard from './CreateWorkWizard';
 
@@ -35,11 +37,13 @@ const formatCurrency = (value) =>
   });
 
 export default function Page() {
+  const toast = useToast();
   const [works, setWorks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [openCreate, setOpenCreate] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const { streams } = useStreams();
+  const [stream, setStream] = useState(ALL_STREAMS);
 
   const loadInitialData = async () => {
     setLoading(true);
@@ -58,12 +62,16 @@ export default function Page() {
     loadInitialData();
   }, []);
 
-  const pendingCount = useMemo(() => works.filter((item) => !item.completed).length, [works]);
-  const completedCount = useMemo(() => works.filter((item) => item.completed).length, [works]);
+  useRealtimeUpdate(loadInitialData, ['work', 'payment']);
+
+  // Active streams, plus inactive ones only if a work in this view uses them.
+  const streamTabs = useMemo(() => tabStreams(streams, works.map((w) => w.stream)), [streams, works]);
+  const visibleWorks = useMemo(() => works.filter((w) => inStream(stream, w.stream)), [works, stream]);
+  const pendingCount = useMemo(() => visibleWorks.filter((item) => !item.completed).length, [visibleWorks]);
+  const completedCount = useMemo(() => visibleWorks.filter((item) => item.completed).length, [visibleWorks]);
 
   const handleOpenCreate = () => {
     setErrorMsg('');
-    setSuccessMsg('');
     setOpenCreate(true);
   };
 
@@ -75,7 +83,7 @@ export default function Page() {
     setErrorMsg('');
     try {
       await axios.post(endpoints.services.worksMarkCompleted(workId));
-      setSuccessMsg('Work marked as completed');
+      toast.success('Work marked as completed');
       await loadInitialData();
     } catch (error) {
       setErrorMsg(extractErrorMessage(error));
@@ -86,7 +94,7 @@ export default function Page() {
     setErrorMsg('');
     try {
       await axios.post(endpoints.services.worksReopen(workId));
-      setSuccessMsg('Work reopened');
+      toast.success('Work reopened');
       await loadInitialData();
     } catch (error) {
       setErrorMsg(extractErrorMessage(error));
@@ -97,7 +105,7 @@ export default function Page() {
     setErrorMsg('');
     try {
       await axios.delete(`${endpoints.services.works}${workId}/`);
-      setSuccessMsg('Work deleted');
+      toast.success('Work deleted');
       await loadInitialData();
     } catch (error) {
       setErrorMsg(extractErrorMessage(error));
@@ -112,7 +120,7 @@ export default function Page() {
 
       <Container maxWidth={false}>
         <Stack spacing={3}>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} justifyContent="space-between">
+          <Stack direction="row" spacing={2} justifyContent="space-between" alignItems="flex-start">
             <Box>
               <Typography variant="h4" sx={{ mb: 0.5 }}>
                 Works
@@ -122,127 +130,171 @@ export default function Page() {
               </Typography>
             </Box>
 
-            <Stack direction="row" spacing={1}>
-              <Button startIcon={<Iconify icon="solar:restart-bold-duotone" />} variant="outlined" onClick={loadInitialData}>
-                Refresh
-              </Button>
-              <Button startIcon={<Iconify icon="mingcute:add-line" />} variant="contained" onClick={handleOpenCreate}>
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Tooltip title="Refresh">
+                <IconButton onClick={loadInitialData} aria-label="Refresh">
+                  <Iconify icon="solar:restart-bold-duotone" />
+                </IconButton>
+              </Tooltip>
+              <Button
+                startIcon={<Iconify icon="mingcute:add-line" />}
+                variant="contained"
+                color="primary"
+                onClick={handleOpenCreate}
+              >
                 New work
               </Button>
             </Stack>
           </Stack>
 
-          <Stack direction="row" spacing={1}>
-            <Chip color="warning" label={`Pending: ${pendingCount}`} />
-            <Chip color="success" label={`Completed: ${completedCount}`} />
-            <Chip color="default" label={`Total: ${works.length}`} />
+          <StreamTabs streams={streamTabs} value={stream} onChange={setStream} />
+
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Chip size="small" variant="soft" color="warning" label={`In progress: ${pendingCount}`} />
+            <Chip size="small" variant="soft" color="success" label={`Completed: ${completedCount}`} />
+            <Chip size="small" variant="soft" label={`Total: ${visibleWorks.length}`} />
           </Stack>
 
           {!!errorMsg && <Alert severity="error">{errorMsg}</Alert>}
-          {!!successMsg && <Alert severity="success">{successMsg}</Alert>}
 
-          <Card>
-            <TableContainer>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Title</TableCell>
-                    <TableCell>Customer</TableCell>
-                    <TableCell>Category</TableCell>
-                    <TableCell align="right">Price</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell>Created</TableCell>
-                    <TableCell align="right">Actions</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {!loading &&
-                    works.map((work) => (
-                      <TableRow key={work.id} hover>
-                        <TableCell>
-                          <Typography variant="subtitle2">{work.title}</Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                            {work.description}
-                          </Typography>
-                        </TableCell>
-                        <TableCell>
-                          <Typography variant="body2">{work.customer_name || 'N/A'}</Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                            {work.customer_phone || '-'}
-                          </Typography>
-                        </TableCell>
-                        <TableCell>{work.category_name || '-'}</TableCell>
-                        <TableCell align="right">{formatCurrency(work.price)}</TableCell>
-                        <TableCell>
-                          <Stack spacing={0.5}>
-                            <Chip
-                              size="small"
-                              color={work.completed ? 'success' : 'warning'}
-                              label={work.completed ? 'Completed' : 'Pending'}
-                            />
-                            <Chip
-                              size="small"
-                              color={work.is_fully_paid ? 'success' : 'default'}
-                              label={work.is_fully_paid ? 'Paid' : 'Payment due'}
-                            />
-                            {work.is_overdue && !work.completed && (
-                              <Chip
-                                size="small"
-                                color="error"
-                                label={`Overdue (${work.days_outstanding} days)`}
-                              />
-                            )}
-                          </Stack>
-                        </TableCell>
-                        <TableCell>{new Date(work.created_at).toLocaleString()}</TableCell>
-                        <TableCell align="right">
-                          <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                            {work.completed ? (
-                              <Tooltip title="Reopen work">
-                                <IconButton size="small" color="warning" onClick={() => handleReopenWork(work.id)}>
-                                  <Iconify icon="solar:refresh-bold-duotone" width={18} />
-                                </IconButton>
-                              </Tooltip>
-                            ) : (
-                              <Tooltip title="Mark completed">
-                                <IconButton size="small" color="success" onClick={() => handleMarkCompleted(work.id)}>
-                                  <Iconify icon="solar:check-circle-bold" width={18} />
-                                </IconButton>
-                              </Tooltip>
-                            )}
-                            <Tooltip title="Delete work">
-                              <IconButton size="small" color="error" onClick={() => handleDeleteWork(work.id)}>
-                                <Iconify icon="solar:trash-bin-trash-bold-duotone" width={18} />
-                              </IconButton>
-                            </Tooltip>
-                          </Stack>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  {!loading && works.length === 0 && (
-                    <TableRow>
-                        <TableCell colSpan={7} align="center">
-                        <Typography variant="body2" sx={{ py: 2, color: 'text.secondary' }}>
-                          No works found.
-                        </Typography>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          </Card>
+          {loading && works.length === 0 && <CardRowsSkeleton />}
+
+          {!loading && works.length === 0 && (
+            <Card>
+              <EmptyState
+                icon="solar:clipboard-list-bold-duotone"
+                title="No works for today yet"
+                description="Create a work when a customer brings a job in."
+                action={
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    startIcon={<Iconify icon="mingcute:add-line" />}
+                    onClick={handleOpenCreate}
+                  >
+                    New work
+                  </Button>
+                }
+              />
+            </Card>
+          )}
+
+          {works.length > 0 && visibleWorks.length === 0 && (
+            <Card>
+              <EmptyState
+                icon="solar:clipboard-list-bold-duotone"
+                title="No works in this stream today"
+                description="Choose another stream or All."
+              />
+            </Card>
+          )}
+
+          {visibleWorks.length > 0 && (
+            <Stack spacing={1.5}>
+              {visibleWorks.map((work) => (
+                <WorkRow
+                  key={work.id}
+                  work={work}
+                  onComplete={() => handleMarkCompleted(work.id)}
+                  onReopen={() => handleReopenWork(work.id)}
+                  onDelete={() => handleDeleteWork(work.id)}
+                />
+              ))}
+            </Stack>
+          )}
         </Stack>
       </Container>
 
       <CreateWorkWizard
         open={openCreate}
+        stream={stream}
         onClose={handleCloseCreate}
         onCreated={async () => {
-          setSuccessMsg('Work created successfully');
+          toast.success('Work created');
           await loadInitialData();
         }}
       />
     </>
+  );
+}
+
+// ----------------------------------------------------------------------
+// Comfortable row card. Wraps on phones instead of scrolling sideways; the
+// category's display color is the left accent.
+
+function WorkRow({ work, onComplete, onReopen, onDelete }) {
+  return (
+    <Card
+      sx={{
+        px: { xs: 2, md: 2.5 },
+        py: 1.5,
+        borderLeft: '4px solid',
+        borderLeftColor: work.category_color || 'divider',
+        transition: (theme) => theme.transitions.create(['background-color'], { duration: TOKENS.motion.fast }),
+        '&:hover': { bgcolor: 'action.hover' },
+      }}
+    >
+      <Stack
+        direction={{ xs: 'column', md: 'row' }}
+        spacing={{ xs: 1, md: 2 }}
+        alignItems={{ md: 'center' }}
+      >
+        <Box sx={{ flex: '1 1 auto', minWidth: 0 }}>
+          <Typography variant="subtitle2" noWrap>
+            {work.title}
+          </Typography>
+          {work.description && (
+            <Typography variant="caption" component="div" sx={{ color: 'text.secondary' }} noWrap>
+              {work.description}
+            </Typography>
+          )}
+          <Typography variant="caption" component="div" sx={{ color: 'text.disabled' }} noWrap>
+            {work.customer_name || 'No customer'}
+            {work.customer_phone ? ` · ${work.customer_phone}` : ''}
+            {' · '}
+            {new Date(work.created_at).toLocaleString()}
+          </Typography>
+        </Box>
+
+        <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap alignItems="center">
+          <StreamChip name={work.stream_name} color={work.stream_color} />
+          <CategoryTag name={work.category_name} color={work.category_color} />
+          <StatusChip kind="work" status={work.completed ? 'completed' : 'in_progress'} />
+          <StatusChip kind="payment" status={workPaymentStatus(work)} />
+          {work.is_overdue && !work.completed && (
+            <StatusChip kind="work" status="overdue" label={`Overdue (${work.days_outstanding} days)`} />
+          )}
+        </Stack>
+
+        <Stack
+          direction="row"
+          spacing={1}
+          alignItems="center"
+          justifyContent={{ xs: 'space-between', md: 'flex-end' }}
+          sx={{ flexShrink: 0, minWidth: { md: 180 } }}
+        >
+          <Typography variant="subtitle2">{formatCurrency(work.price)}</Typography>
+          <RowActions
+            actions={[
+              {
+                label: 'Mark completed',
+                icon: 'solar:check-circle-bold',
+                color: 'success',
+                hidden: work.completed,
+                onClick: onComplete,
+              },
+              {
+                label: 'Reopen work',
+                icon: 'solar:refresh-bold-duotone',
+                color: 'warning',
+                hidden: !work.completed,
+                onClick: onReopen,
+              },
+              { label: 'Delete work', icon: 'solar:trash-bin-trash-bold-duotone', color: 'error', onClick: onDelete },
+            ]}
+          />
+        </Stack>
+      </Stack>
+    </Card>
   );
 }

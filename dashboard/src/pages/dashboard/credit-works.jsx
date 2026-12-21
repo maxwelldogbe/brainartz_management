@@ -31,6 +31,7 @@ import { extractErrorMessage } from 'src/utils/extract-error-message';
 import { normalizeListResponse } from 'src/utils/normalize-list-response';
 import { CONFIG } from 'src/config-global';
 import { Iconify } from 'src/components/iconify';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
 
 const metadata = { title: `Credit works | Dashboard - ${CONFIG.appName}` };
 
@@ -83,6 +84,8 @@ export default function CreditWorksPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useRealtimeUpdate(load, ['work', 'payment']);
 
   const handleClearCredit = async (workId) => {
     setClearingId(workId);

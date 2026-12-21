@@ -1,3 +1,4 @@
+import { TOKENS } from 'src/theme/tokens';
 import { varAlpha } from 'src/theme/styles';
 
 // ----------------------------------------------------------------------
@@ -50,11 +51,11 @@ function verticalVars(theme) {
     '--nav-item-pb': spacing(0.5),
     '--nav-item-pl': spacing(1.5),
     // root
-    '--nav-item-root-height': '44px',
+    '--nav-item-root-height': `${TOKENS.nav.itemHeight}px`,
     // sub
-    '--nav-item-sub-height': '36px',
+    '--nav-item-sub-height': `${TOKENS.nav.subItemHeight}px`,
     // icon
-    '--nav-icon-size': '24px',
+    '--nav-icon-size': `${TOKENS.nav.icon}px`,
     '--nav-icon-margin': spacing(0, 1.5, 0, 0),
     // bullet
     '--nav-bullet-size': '12px',

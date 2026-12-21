@@ -29,6 +29,7 @@ import { useAuthContext } from 'src/auth/hooks';
 import { isAdmin } from 'src/utils/roles';
 
 import { CONFIG } from 'src/config-global';
+import { useRealtimeUpdate } from 'src/hooks/use-realtime-update';
 
 // ----------------------------------------------------------------------
 
@@ -70,6 +71,8 @@ export default function PendingStockPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useRealtimeUpdate(load, ['pendingstockadjustment', 'material']);
 
   const submitRequest = async () => {
     setSaving(true);

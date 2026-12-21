@@ -14,7 +14,7 @@ function isVisibleItem(item, slotProps) {
     return false;
   }
 
-  if (item.permissions?.length && slotProps?.currentRole === 'worker') {
+  if (item.permissions?.length && slotProps?.currentRole !== 'admin') {
     const granted = Array.isArray(slotProps?.workerPermissions) ? slotProps.workerPermissions : [];
     if (!item.permissions.every((permission) => granted.includes(permission))) {
       return false;

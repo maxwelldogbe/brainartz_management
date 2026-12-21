@@ -6,22 +6,19 @@ import Card from '@mui/material/Card';
 import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
 import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import Typography from '@mui/material/Typography';
-import TableContainer from '@mui/material/TableContainer';
 import Collapse from '@mui/material/Collapse';
 import IconButton from '@mui/material/IconButton';
 
 import axios, { endpoints } from 'src/utils/axios';
 import { CONFIG } from 'src/config-global';
 import { Iconify } from 'src/components/iconify';
+import { ListRow } from 'src/components/list-row';
+import { StatusChip, CategoryTag, workPaymentStatus } from 'src/components/status-chip';
+import { inStream, tabStreams, StreamChip, StreamTabs, useStreams, ALL_STREAMS } from 'src/components/stream';
 
 const metadata = { title: `Works Archive | Dashboard - ${CONFIG.appName}` };
 
@@ -50,6 +47,9 @@ export default function WorksArchivePage() {
   const [expandedDate, setExpandedDate] = useState(null);
   const [searchTitle, setSearchTitle] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
+  const { streams } = useStreams();
+  const [stream, setStream] = useState(ALL_STREAMS);
+  const streamTabs = useMemo(() => tabStreams(streams, works.map((w) => w.stream)), [streams, works]);
 
   const loadData = async () => {
     setLoading(true);
@@ -87,6 +87,8 @@ export default function WorksArchivePage() {
       filtered = filtered.filter((w) => w.category === Number(filterCategory));
     }
 
+    filtered = filtered.filter((w) => inStream(stream, w.stream));
+
     const grouped = {};
     filtered.forEach((work) => {
       const date = new Date(work.completed_at).toLocaleDateString();
@@ -103,7 +105,7 @@ export default function WorksArchivePage() {
         acc[date] = grouped[date].sort((a, b) => new Date(b.completed_at) - new Date(a.completed_at));
         return acc;
       }, {});
-  }, [works, searchTitle, filterCategory]);
+  }, [works, searchTitle, filterCategory, stream]);
 
   const totalWorks = works.length;
   const totalArchived = useMemo(
@@ -127,6 +129,8 @@ export default function WorksArchivePage() {
               Historical records of completed works grouped by completion date.
             </Typography>
           </Box>
+
+          <StreamTabs streams={streamTabs} value={stream} onChange={setStream} />
 
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
             <TextField
@@ -192,42 +196,28 @@ export default function WorksArchivePage() {
                 </Box>
 
                 <Collapse in={expandedDate === date} timeout="auto" unmountOnExit>
-                  <TableContainer>
-                    <Table size="small">
-                      <TableHead>
-                        <TableRow>
-                          <TableCell>Title</TableCell>
-                          <TableCell>Customer</TableCell>
-                          <TableCell>Category</TableCell>
-                          <TableCell align="right">Price</TableCell>
-                          <TableCell align="right">Paid</TableCell>
-                          <TableCell>Completed</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {dateWorks.map((work) => (
-                          <TableRow key={work.id} hover>
-                            <TableCell>
-                              <Typography variant="subtitle2">{work.title}</Typography>
-                              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {work.description}
-                              </Typography>
-                            </TableCell>
-                            <TableCell>
-                              <Typography variant="body2">{work.customer_name || 'N/A'}</Typography>
-                              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {work.customer_phone || '-'}
-                              </Typography>
-                            </TableCell>
-                            <TableCell>{work.category_name || '-'}</TableCell>
-                            <TableCell align="right">{formatCurrency(work.price)}</TableCell>
-                            <TableCell align="right">{formatCurrency(work.total_payments)}</TableCell>
-                            <TableCell>{new Date(work.completed_at).toLocaleString()}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
+                  <Stack spacing={1.5} sx={{ p: 1.5 }}>
+                    {dateWorks.map((work) => (
+                      <ListRow
+                        key={work.id}
+                        accent={work.category_color || 'divider'}
+                        title={work.title}
+                        subtitle={work.description}
+                        meta={`${work.customer_name || 'No customer'}${
+                          work.customer_phone ? ` · ${work.customer_phone}` : ''
+                        } · Completed ${new Date(work.completed_at).toLocaleString()}`}
+                        chips={
+                          <>
+                            <StreamChip name={work.stream_name} color={work.stream_color} />
+                            <CategoryTag name={work.category_name} color={work.category_color} />
+                            <StatusChip kind="payment" status={workPaymentStatus(work)} />
+                          </>
+                        }
+                        amount={formatCurrency(work.price)}
+                        amountCaption={`Paid ${formatCurrency(work.total_payments)}`}
+                      />
+                    ))}
+                  </Stack>
                 </Collapse>
               </Card>
             ))

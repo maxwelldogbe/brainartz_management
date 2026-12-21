@@ -2,6 +2,7 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from decimal import Decimal
 from .models import (
+    SMSLog, Stream,
     Work, Payment, EmployeeProfile, JobCategory, WorkFile,
     DailySalesReport, DailySalesReportItem, SalesReportNote, DailyExpense,
     Material, PendingStockAdjustment, Procurement, JobMaterial, StockMovement, MaterialUsage,
@@ -11,21 +12,65 @@ from .models import (
 User = get_user_model()
 
 
+class StreamSerializer(serializers.ModelSerializer):
+    """Business line. Name is unique ignoring case; streams in use can only be deactivated."""
+    categories_count = serializers.IntegerField(read_only=True, default=0)
+    has_records = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = Stream
+        fields = ['id', 'name', 'color', 'is_active', 'display_order', 'created_at',
+                  'categories_count', 'has_records']
+        read_only_fields = ['created_at']
+
+    def validate_name(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('Name is required')
+        clash = Stream.objects.filter(name__iexact=value)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError('A stream with this name already exists')
+        return value
+
+    def validate_color(self, value):
+        import re
+        value = (value or '').strip()
+        if value and not re.fullmatch(r'#[0-9A-Fa-f]{6}', value):
+            raise serializers.ValidationError('Use a hex color like #3B82F6')
+        return value
+
+    def get_has_records(self, obj):
+        return obj.has_records()
+
+
 class JobCategorySerializer(serializers.ModelSerializer):
     """Serializer for job categories"""
     created_by = serializers.StringRelatedField(read_only=True)
     works_count = serializers.SerializerMethodField(read_only=True)
     default_material_name = serializers.CharField(source='default_material.name', read_only=True)
     material_name = serializers.CharField(source='material.name', read_only=True)
+    stream = serializers.PrimaryKeyRelatedField(queryset=Stream.objects.all(), required=True, allow_null=False)
+    stream_name = serializers.CharField(source='stream.name', read_only=True)
+    stream_color = serializers.CharField(source='stream.color', read_only=True)
 
     class Meta:
         model = JobCategory
         fields = ['id', 'name', 'description', 'color', 'is_active', 'send_completion_notification',
-              'unit_rate', 'pricing_unit', 'material', 'material_name',
-              'default_material', 'default_material_name', 'created_at', 'created_by', 'works_count']
+              'requires_customer_info', 'unit_rate', 'pricing_unit', 'material', 'material_name',
+              'default_material', 'default_material_name', 'created_at', 'created_by', 'works_count',
+              'stream', 'stream_name', 'stream_color']
 
     def get_works_count(self, obj):
         return obj.works.count()
+
+    def validate_stream(self, value):
+        # A deactivated stream can stay on a category that already has it, but cannot be newly chosen.
+        unchanged = self.instance is not None and self.instance.stream_id == value.id
+        if not value.is_active and not unchanged:
+            raise serializers.ValidationError('This stream is deactivated. Choose an active stream.')
+        return value
 
 
 class WorkFileSerializer(serializers.ModelSerializer):
@@ -68,6 +113,11 @@ class WorkSerializer(serializers.ModelSerializer):
     category_name = serializers.SerializerMethodField(read_only=True)
     category_color = serializers.SerializerMethodField(read_only=True)
     category_send_notification = serializers.SerializerMethodField(read_only=True)
+
+    # Stream is copied from the category when the work is created and never edited here.
+    stream = serializers.PrimaryKeyRelatedField(read_only=True)
+    stream_name = serializers.CharField(source='stream.name', read_only=True)
+    stream_color = serializers.CharField(source='stream.color', read_only=True)
     
     # Worker details
     worker = serializers.StringRelatedField(read_only=True)
@@ -95,6 +145,7 @@ class WorkSerializer(serializers.ModelSerializer):
             'id', 'customer_name', 'customer_phone',
             'title', 'description', 'price', 
             'category', 'category_name', 'category_color', 'category_send_notification',
+            'stream', 'stream_name', 'stream_color',
             'material', 'material_quantity_used',
             'material_used', 'material_quantity', 'calculated_amount', 'discount_amount', 'net_amount', 'due_date',
             'worker', 'worker_name',
@@ -157,20 +208,18 @@ class WorkSerializer(serializers.ModelSerializer):
 
 class WorkCreateSerializer(serializers.ModelSerializer):
     """Serializer for creating works - customer info is optional (only needed for notifications)"""
-    
-    # Payment fields (optional - to mark work as paid immediately)
     mark_as_paid = serializers.BooleanField(required=False, default=False, write_only=True)
     amount_paid = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=0, write_only=True)
-    discount_amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=0)
-    due_date = serializers.DateField(required=False, allow_null=True)
     payment_method = serializers.ChoiceField(
-        choices=[('cash', 'Cash'), ('mobile_money', 'Mobile Money'), ('card', 'Card'), ('bank_transfer', 'Bank Transfer'), ('none', 'None')],
-        required=False, 
+        choices=[('cash', 'Cash'), ('mobile_money', 'Mobile Money'), ('card', 'Card'), ('bank_transfer', 'Bank Transfer'), ('credit', 'Credit')],
+        required=False,
         allow_blank=True,
         write_only=True
     )
     payment_tracking_number = serializers.CharField(max_length=100, required=False, allow_blank=True, write_only=True)
     payment_note = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    discount_amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, default=0)
+    due_date = serializers.DateField(required=False, allow_null=True)
     material_quantity_used = serializers.FloatField(min_value=0.000001, required=False, write_only=True)
     material_quantity = serializers.FloatField(min_value=0.000001, required=True)
     price = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
@@ -224,6 +273,7 @@ class WorkCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'discount_amount': 'Discount must be between zero and the calculated amount'})
         net_amount = calculated_amount - discount
         amount_paid = attrs.get('amount_paid', Decimal('0'))
+        payment_method = attrs.get('payment_method')
         if amount_paid < 0 or amount_paid > net_amount:
             raise serializers.ValidationError({'amount_paid': 'Amount paid must be between zero and the net amount'})
         balance = net_amount - amount_paid
@@ -231,18 +281,28 @@ class WorkCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'due_date': 'A due date is required for a remaining balance'})
         if balance == 0:
             attrs['due_date'] = None
+        if payment_method == 'credit' and amount_paid > 0:
+            raise serializers.ValidationError({'amount_paid': 'Credit work cannot include a payment during creation'})
+        # Any unpaid balance (full credit or a part-payment) is tracked as credit
+        # against the due date.
+        is_credit = balance > 0
+        attrs['is_credit'] = is_credit
+        requires_customer_info = is_credit or category.requires_customer_info
+        if requires_customer_info:
+            if not attrs.get('customer_name', '').strip():
+                raise serializers.ValidationError({'customer_name': 'Customer name is required for this work'})
+            if not attrs.get('customer_phone', '').strip():
+                raise serializers.ValidationError({'customer_phone': 'Customer phone is required for this work'})
+        if amount_paid > 0 and payment_method in (None, '', 'credit'):
+            raise serializers.ValidationError({
+                'payment_method': 'Payment method is required when recording a payment'
+            })
         attrs['material_used'] = material
         attrs['material'] = material
         attrs['material_quantity_used'] = quantity
         attrs['calculated_amount'] = calculated_amount
         attrs['net_amount'] = net_amount
         attrs['price'] = net_amount
-        attrs['is_credit'] = balance > 0
-
-        if amount_paid > 0 and attrs.get('payment_method') in (None, '', 'none'):
-            raise serializers.ValidationError({
-                'payment_method': 'Payment method is required when recording a payment'
-            })
         return attrs
 
 
@@ -282,6 +342,12 @@ class PaymentSerializer(serializers.ModelSerializer):
     work_balance = serializers.SerializerMethodField(read_only=True)
     is_full_payment = serializers.SerializerMethodField(read_only=True)
     processed_by = serializers.StringRelatedField(read_only=True)
+    # Credit works only: mark the credit cleared when this payment covers the balance.
+    auto_clear_credit = serializers.BooleanField(write_only=True, required=False, default=False)
+    # Copied from the work when the payment is recorded.
+    stream = serializers.PrimaryKeyRelatedField(read_only=True)
+    stream_name = serializers.CharField(source='stream.name', read_only=True)
+    stream_color = serializers.CharField(source='stream.color', read_only=True)
 
     class Meta:
         model = Payment
@@ -290,8 +356,12 @@ class PaymentSerializer(serializers.ModelSerializer):
             'id', 'work', 'work_description', 'work_title', 'work_price', 
             'work_total_paid', 'work_balance', 'is_full_payment',
             'amount', 'paid_at', 'method', 
-            'tracking_number', 'processed_by', 'note'
+            'tracking_number', 'processed_by', 'note', 'auto_clear_credit',
+            'stream', 'stream_name', 'stream_color',
         ]
+        # paid_at is set by the server to the moment the payment is recorded
+        # (auto_now_add); clients cannot backdate it to the work's creation date.
+        read_only_fields = ['paid_at']
 
     def validate(self, attrs):
         work = attrs.get('work')
@@ -304,7 +374,8 @@ class PaymentSerializer(serializers.ModelSerializer):
         if amount <= Decimal('0'):
             raise serializers.ValidationError({'amount': 'Payment amount must be greater than zero'})
 
-        remaining_balance = work.get_remaining_balance()
+        # Written-off credit is no longer collectable, so it reduces what can be paid.
+        remaining_balance = work.get_remaining_balance() - work.get_written_off_total()
         if remaining_balance <= Decimal('0'):
             raise serializers.ValidationError({
                 'work': 'This work is already fully paid'
@@ -417,7 +488,11 @@ class JobCategorySelectSerializer(serializers.ModelSerializer):
     class Meta:
         model = JobCategory
         fields = ['id', 'name', 'color', 'unit_rate', 'pricing_unit', 'material', 'material_name', 'material_stock',
-              'default_material', 'default_material_name', 'default_material_unit', 'default_material_stock']
+              'default_material', 'default_material_name', 'default_material_unit', 'default_material_stock',
+              'requires_customer_info', 'stream', 'stream_name', 'stream_color']
+
+    stream_name = serializers.CharField(source='stream.name', read_only=True)
+    stream_color = serializers.CharField(source='stream.color', read_only=True)
 
     default_material_name = serializers.CharField(source='default_material.name', read_only=True)
     material_name = serializers.CharField(source='material.name', read_only=True)
@@ -451,29 +526,74 @@ class WorkSelectSerializer(serializers.ModelSerializer):
 
 
 # Sales Report Serializers
+SHARED = 'shared'
+
+
+class StreamOrSharedField(serializers.Field):
+    """An expense's stream: a stream id, or "shared" (stored as null). Never defaults silently."""
+
+    default_error_messages = {
+        'invalid': 'Choose a stream or "Shared".',
+        'inactive': 'This stream is deactivated. Choose an active stream or "Shared".',
+    }
+
+    def to_representation(self, value):
+        # Shared expenses serialize as null (DRF skips this method for None); see is_shared.
+        return value.pk
+
+    def to_internal_value(self, data):
+        if data in (None, ''):
+            self.fail('invalid')
+        if str(data).lower() == SHARED:
+            return None
+        try:
+            return Stream.objects.get(pk=int(data))
+        except (TypeError, ValueError, Stream.DoesNotExist):
+            self.fail('invalid')
+
+
 class DailyExpenseSerializer(serializers.ModelSerializer):
-    """Serializer for daily expenses"""
+    """Serializer for daily expenses. `stream` is required on create: a stream id or "shared"."""
     recorded_by = serializers.StringRelatedField(read_only=True)
+    stream = StreamOrSharedField(required=True)
+    stream_name = serializers.SerializerMethodField(read_only=True)
+    stream_color = serializers.SerializerMethodField(read_only=True)
+    is_shared = serializers.BooleanField(read_only=True)
     
     class Meta:
         model = DailyExpense
         fields = [
             'id', 'description', 'amount', 'category', 'receipt_number',
-            'recorded_by', 'recorded_at'
+            'recorded_by', 'recorded_at', 'stream', 'stream_name', 'stream_color', 'is_shared',
         ]
+
+    def validate_stream(self, value):
+        unchanged = self.instance is not None and self.instance.stream_id == (value.pk if value else None)
+        if value is not None and not value.is_active and not unchanged:
+            raise serializers.ValidationError(StreamOrSharedField.default_error_messages['inactive'])
+        return value
+
+    def get_stream_name(self, obj):
+        return obj.stream.name if obj.stream_id else 'Shared'
+
+    def get_stream_color(self, obj):
+        return obj.stream.color if obj.stream_id else ''
 
 
 class DailySalesReportItemSerializer(serializers.ModelSerializer):
     """Serializer for sales report items (category breakdowns)"""
     category_name = serializers.CharField(source='category.name', read_only=True)
     category_color = serializers.CharField(source='category.color', read_only=True)
+    stream_name = serializers.CharField(source='stream.name', read_only=True)
+    stream_color = serializers.CharField(source='stream.color', read_only=True)
     
     class Meta:
         model = DailySalesReportItem
         fields = [
-            'id', 'category', 'category_name', 'category_color',
+            'id', 'category', 'category_name', 'category_color', 'stream', 'stream_name', 'stream_color',
             'total_works', 'total_amount', 'payments_received', 'outstanding_amount'
         ]
+        read_only_fields = ['stream']
 
 
 class SalesReportNoteSerializer(serializers.ModelSerializer):
@@ -499,6 +619,8 @@ class DailySalesReportSerializer(serializers.ModelSerializer):
     notes = SalesReportNoteSerializer(many=True, read_only=True)
     can_edit = serializers.SerializerMethodField(read_only=True)
     can_approve = serializers.SerializerMethodField(read_only=True)
+    stream_sections = serializers.SerializerMethodField(read_only=True)
+    shared_expenses_total = serializers.SerializerMethodField(read_only=True)
     
     class Meta:
         model = DailySalesReport
@@ -507,8 +629,52 @@ class DailySalesReportSerializer(serializers.ModelSerializer):
             'approval_status', 'approved_by', 'approved_by_name', 'approved_at',
             'total_sales_amount', 'total_payments_received', 'total_outstanding',
             'total_expenses', 'net_total', 'created_at', 'updated_at',
-            'report_items', 'expenses', 'notes', 'can_edit', 'can_approve'
+            'report_items', 'expenses', 'notes', 'can_edit', 'can_approve',
+            'stream_sections', 'shared_expenses_total',
         ]
+
+    def _sections(self, obj):
+        """One section per stream with lines or expenses on this report (cached per report)."""
+        cache = getattr(obj, '_stream_sections', None)
+        if cache is not None:
+            return cache
+        from decimal import Decimal
+        sections = {}
+
+        def section(stream):
+            if stream.pk not in sections:
+                sections[stream.pk] = {
+                    'stream': stream.pk, 'stream_name': stream.name, 'stream_color': stream.color,
+                    'display_order': stream.display_order, 'is_active': stream.is_active,
+                    'items': [], 'total_works': 0, 'total_amount': Decimal('0'),
+                    'payments_received': Decimal('0'), 'expenses_total': Decimal('0'),
+                }
+            return sections[stream.pk]
+
+        for item in obj.report_items.select_related('stream', 'category'):
+            sec = section(item.stream)
+            sec['items'].append(DailySalesReportItemSerializer(item).data)
+            sec['total_works'] += item.total_works
+            sec['total_amount'] += item.total_amount
+            sec['payments_received'] += item.payments_received
+        shared = Decimal('0')
+        for expense in obj.expenses.select_related('stream'):
+            if expense.stream_id is None:
+                shared += expense.amount
+            else:
+                section(expense.stream)['expenses_total'] += expense.amount
+
+        ordered = sorted(sections.values(), key=lambda sec: (sec.pop('display_order'), sec['stream_name']))
+        for sec in ordered:
+            sec['net'] = sec['payments_received'] - sec['expenses_total']
+        obj._stream_sections = (ordered, shared)
+        return obj._stream_sections
+
+    def get_stream_sections(self, obj):
+        return self._sections(obj)[0]
+
+    def get_shared_expenses_total(self, obj):
+        return self._sections(obj)[1]
     
     def get_generated_by_name(self, obj):
         return obj.generated_by.get_full_name() or obj.generated_by.username
@@ -625,7 +791,7 @@ class PendingStockAdjustmentSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'adjustment_type', 'material', 'material_name_display', 'material_unit_display',
             'material_name', 'material_category', 'material_unit', 'reorder_level',
-            'quantity', 'reason', 'status', 'submitted_by', 'submitted_by_name', 'submitted_at',
+            'quantity', 'reason', 'unit_cost', 'status', 'submitted_by', 'submitted_by_name', 'submitted_at',
             'reviewed_by', 'reviewed_by_name', 'reviewed_at', 'rejection_reason'
         ]
         read_only_fields = ['status', 'submitted_by', 'submitted_at', 'reviewed_by', 'reviewed_at', 'material_name_display', 'material_unit_display']
@@ -682,10 +848,10 @@ class ProcurementSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'material', 'material_name', 'material_unit',
             'quantity_ordered', 'unit_cost', 'total_cost',
-            'order_date', 'delivery_date', 'status',
+            'order_date', 'delivery_date', 'status', 'cancellation_reason',
             'created_by', 'created_by_name', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['total_cost', 'created_at', 'updated_at', 'created_by']
+        read_only_fields = ['total_cost', 'created_at', 'updated_at', 'created_by', 'cancellation_reason']
     
     def validate_quantity_ordered(self, value):
         """Validate quantity ordered"""
@@ -763,13 +929,58 @@ class StockMovementSerializer(serializers.ModelSerializer):
     balance_after = serializers.SerializerMethodField(read_only=True)
     reference = serializers.SerializerMethodField(read_only=True)
     notes = serializers.CharField(source='note', read_only=True)
+    related_work_id = serializers.SerializerMethodField(read_only=True)
+    related_work_title = serializers.SerializerMethodField(read_only=True)
+    # Stream of the work that consumed the material; null for restocks, adjustments and pickups.
+    stream = serializers.SerializerMethodField(read_only=True)
+    stream_name = serializers.SerializerMethodField(read_only=True)
+    stream_color = serializers.SerializerMethodField(read_only=True)
     
     class Meta:
         model = StockMovement
         fields = [
             'id', 'material', 'material_name', 'movement_type', 'quantity', 'quantity_changed',
-            'balance_after', 'reference_type', 'reference_id', 'reference', 'note', 'notes', 'created_at'
+            'balance_after', 'reference_type', 'reference_id', 'reference', 'note', 'notes', 'created_at',
+            'related_work_id', 'related_work_title', 'stream', 'stream_name', 'stream_color',
         ]
+
+    def _works(self):
+        # Built once per serialization so listing many job movements stays one query.
+        cache = self.context.get('_works') if self.context is not None else None
+        if cache is None:
+            instances = self.parent.instance if self.parent is not None else [self.instance]
+            ids = {m.reference_id for m in (instances or []) if getattr(m, 'reference_type', None) == 'job'}
+            cache = {
+                row['id']: row for row in Work.objects.filter(id__in=ids).values(
+                    'id', 'title', 'stream_id', 'stream__name', 'stream__color')
+            }
+            if self.context is not None:
+                self.context['_works'] = cache
+        return cache
+
+    def _work(self, obj):
+        return self._works().get(obj.reference_id) if obj.reference_type == 'job' else None
+
+    def get_stream(self, obj):
+        work = self._work(obj)
+        return work['stream_id'] if work else None
+
+    def get_stream_name(self, obj):
+        work = self._work(obj)
+        return work['stream__name'] if work else None
+
+    def get_stream_color(self, obj):
+        work = self._work(obj)
+        return work['stream__color'] if work else None
+
+    def get_related_work_id(self, obj):
+        return obj.reference_id if obj.reference_type == 'job' else None
+
+    def get_related_work_title(self, obj):
+        if obj.reference_type != 'job':
+            return None
+        work = self._work(obj)
+        return work['title'] if work else f"Work #{obj.reference_id}"
         read_only_fields = ['created_at']
     
     def get_balance_after(self, obj):
@@ -893,3 +1104,21 @@ class NotificationSerializer(serializers.ModelSerializer):
         """Return human-readable time difference"""
         from django.utils.timesince import timesince
         return timesince(obj.created_at)
+
+
+class SMSLogSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source='get_kind_display', read_only=True)
+    work_title = serializers.CharField(source='work.title', read_only=True, default=None)
+    template_title = serializers.CharField(source='marketing_message.title', read_only=True, default=None)
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SMSLog
+        fields = ['id', 'kind', 'kind_display', 'status', 'message', 'recipients', 'recipients_count', 'queued_count',
+                  'request_id', 'error', 'work', 'work_title', 'marketing_message', 'template_title',
+                  'created_by_name', 'created_at', 'sent_at']
+        read_only_fields = fields
+
+    def get_created_by_name(self, obj):
+        user = obj.created_by
+        return (user.get_full_name() or user.username) if user else 'System'

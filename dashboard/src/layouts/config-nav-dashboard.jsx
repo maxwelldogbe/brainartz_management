@@ -28,11 +28,9 @@ const navData = [
     subheader: 'General',
     items: [
       { title: 'Overview', path: paths.dashboard.root, icon: ICONS.dashboard },
-      { title: 'Profile', path: paths.dashboard.profile, icon: ICONS.user },
       { title: 'Works', path: paths.dashboard.works, icon: ICONS.order },
-      { title: 'Works archive', path: paths.dashboard.worksArchive, icon: ICONS.analytics },
-      { title: 'Credit works', path: paths.dashboard.creditWorks, icon: ICONS.banking },
       { title: 'Payments', path: paths.dashboard.payments, icon: ICONS.invoice },
+      { title: 'Works archive', path: paths.dashboard.worksArchive, icon: ICONS.analytics },
     ],
   },
   {
@@ -45,27 +43,35 @@ const navData = [
     subheader: 'Inventory',
     items: [
       { title: 'Materials', path: paths.dashboard.materials, icon: ICONS.product },
-      { title: 'Procurement', path: paths.dashboard.procurement, icon: ICONS.ecommerce },
-      { title: 'Job materials', path: paths.dashboard.jobMaterials, icon: ICONS.order },
-      { title: 'Material pickup', path: paths.dashboard.materialUsage, icon: ICONS.banking },
-      { title: 'Stock movements', path: paths.dashboard.stockMovements, icon: ICONS.analytics },
-      { title: 'Stock adjustment requests', path: paths.dashboard.pendingStock, icon: ICONS.invoice },
+      { title: 'Restock', path: paths.dashboard.restock, icon: ICONS.ecommerce },
+      { title: 'History', path: paths.dashboard.inventoryHistory, icon: ICONS.analytics },
     ],
   },
   {
     subheader: 'Customers',
     items: [{ title: 'Contacts', path: paths.dashboard.customerContacts, icon: ICONS.mail }],
   },
+];
+
+// Administration and Marketing live in the account drawer (right side), not the sidebar.
+// Listed here too so the header search still finds them for admins.
+const adminNavData = [
   {
     subheader: 'Administration',
     items: [
-      { title: 'Admin insights', path: paths.dashboard.adminInsights, icon: ICONS.analytics },
+      { title: 'Streams', path: paths.dashboard.streams, icon: ICONS.tour },
       { title: 'Job categories', path: paths.dashboard.jobCategories, icon: ICONS.tour },
       { title: 'Workers', path: paths.dashboard.workers, icon: ICONS.user },
-      { title: 'Marketing templates', path: paths.dashboard.marketingMessages, icon: ICONS.mail },
+    ],
+  },
+  {
+    subheader: 'Marketing',
+    items: [
+      { title: 'SMS', path: paths.dashboard.sms, icon: ICONS.mail },
+      { title: 'Message templates', path: paths.dashboard.marketingMessages, icon: ICONS.mail },
     ],
   },
 ];
 
-export { navData };
+export { navData, adminNavData };
 export default navData;

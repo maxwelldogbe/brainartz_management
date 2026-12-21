@@ -12,16 +12,27 @@ import { fToNow } from 'src/utils/format-time';
 import { CONFIG } from 'src/config-global';
 
 import { Label } from 'src/components/label';
+import { Iconify } from 'src/components/iconify';
 import { FileThumbnail } from 'src/components/file-thumbnail';
 
 // ----------------------------------------------------------------------
 
-export function NotificationItem({ notification }) {
+export function NotificationItem({ notification, onClick }) {
   const renderAvatar = (
     <ListItemAvatar>
-      {notification.avatarUrl ? (
+      {notification.avatarUrl && (
         <Avatar src={notification.avatarUrl} sx={{ bgcolor: 'background.neutral' }} />
-      ) : (
+      )}
+      {!notification.avatarUrl && notification.icon && (
+        <Stack
+          alignItems="center"
+          justifyContent="center"
+          sx={{ width: 40, height: 40, borderRadius: '50%', bgcolor: 'background.neutral' }}
+        >
+          <Iconify icon={notification.icon} width={24} />
+        </Stack>
+      )}
+      {!notification.avatarUrl && !notification.icon && (
         <Stack
           alignItems="center"
           justifyContent="center"
@@ -190,6 +201,7 @@ export function NotificationItem({ notification }) {
   return (
     <ListItemButton
       disableRipple
+      onClick={onClick}
       sx={{
         p: 2.5,
         alignItems: 'flex-start',

@@ -7,7 +7,6 @@ import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
-import TableContainer from '@mui/material/TableContainer';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import TableRow from '@mui/material/TableRow';
@@ -34,6 +33,8 @@ import { normalizeListResponse } from 'src/utils/normalize-list-response';
 import { isAdmin } from 'src/utils/roles';
 
 import { CONFIG } from 'src/config-global';
+import { ListRow, ListRows } from 'src/components/list-row';
+import { StreamChip, useStreams } from 'src/components/stream';
 
 // ----------------------------------------------------------------------
 
@@ -48,6 +49,10 @@ const EXPENSE_CATEGORIES = [
   { value: 'marketing', label: 'Marketing' },
   { value: 'other', label: 'Other' },
 ];
+
+const SHARED = 'shared';
+const money = (value) => Number(value || 0).toFixed(2);
+const EMPTY_EXPENSE = { description: '', amount: '', category: 'other', receipt_number: '', stream: '' };
 
 function getReportStatusMeta(report) {
   const status = report.approval_status || (report.is_submitted ? 'approved' : 'draft');
@@ -72,12 +77,9 @@ export default function SalesReportsPage() {
 
   const [detail, setDetail] = useState(null);
   const [expenseOpen, setExpenseOpen] = useState(false);
-  const [expenseForm, setExpenseForm] = useState({
-    description: '',
-    amount: '',
-    category: 'other',
-    receipt_number: '',
-  });
+  // No default stream: staff must choose a stream or Shared so expenses are never mis-tagged.
+  const [expenseForm, setExpenseForm] = useState(EMPTY_EXPENSE);
+  const { activeStreams } = useStreams();
   const [expenseSaving, setExpenseSaving] = useState(false);
   const detailStatusMeta = detail ? getReportStatusMeta(detail) : null;
 
@@ -147,9 +149,10 @@ export default function SalesReportsPage() {
         amount: expenseForm.amount,
         category: expenseForm.category,
         receipt_number: expenseForm.receipt_number || '',
+        stream: expenseForm.stream,
       });
       setExpenseOpen(false);
-      setExpenseForm({ description: '', amount: '', category: 'other', receipt_number: '' });
+      setExpenseForm(EMPTY_EXPENSE);
       await openDetail({ id: detail.id });
       await load();
     } catch (e) {
@@ -203,6 +206,41 @@ export default function SalesReportsPage() {
                 </Typography>
               </CardContent>
             </Card>
+            {(summary.by_stream_this_month || []).length > 0 && (
+              <Card sx={{ flex: 2 }}>
+                <CardHeader title="This month by stream" />
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Stream</TableCell>
+                      <TableCell align="right">Payments</TableCell>
+                      <TableCell align="right">Expenses</TableCell>
+                      <TableCell align="right">Net</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {summary.by_stream_this_month.map((row) => (
+                      <TableRow key={row.stream}>
+                        <TableCell>
+                          <StreamChip name={row.stream_name} color={row.stream_color} />
+                        </TableCell>
+                        <TableCell align="right">{money(row.payments_received)}</TableCell>
+                        <TableCell align="right">{money(row.expenses)}</TableCell>
+                        <TableCell align="right">{money(row.net)}</TableCell>
+                      </TableRow>
+                    ))}
+                    <TableRow>
+                      <TableCell>
+                        <StreamChip shared />
+                      </TableCell>
+                      <TableCell align="right">-</TableCell>
+                      <TableCell align="right">{money(summary.shared_expenses_this_month)}</TableCell>
+                      <TableCell align="right">{money(-Number(summary.shared_expenses_this_month || 0))}</TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </Card>
+            )}
           </Stack>
         )}
 
@@ -221,54 +259,42 @@ export default function SalesReportsPage() {
           </Stack>
         </Card>
 
-        <TableContainer component={Card}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Date</TableCell>
-                <TableCell>Owner</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell align="right">Net</TableCell>
-                <TableCell />
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {loading && (
-                <TableRow>
-                  <TableCell colSpan={5}>
-                    <Typography variant="body2">Loading…</Typography>
-                  </TableCell>
-                </TableRow>
-              )}
-              {!loading &&
-                reports.map((r) => {
-                  const statusMeta = getReportStatusMeta(r);
-                  return (
-                    <TableRow key={r.id} hover>
-                      <TableCell>{r.date}</TableCell>
-                      <TableCell>{r.generated_by_name || r.generated_by}</TableCell>
-                      <TableCell>
-                        <Chip size="small" color={statusMeta.color} label={statusMeta.label} />
-                      </TableCell>
-                      <TableCell align="right">{Number(r.net_total || 0).toFixed(2)}</TableCell>
-                      <TableCell align="right">
-                        <Button size="small" onClick={() => openDetail(r)}>
-                          Manage
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <ListRows
+          loading={loading}
+          items={reports}
+          emptyIcon="solar:chart-2-bold-duotone"
+          emptyTitle="No sales reports yet"
+          emptyDescription="Reports for each day will appear here."
+        >
+          {reports.map((r) => {
+            const statusMeta = getReportStatusMeta(r);
+            return (
+              <ListRow
+                key={r.id}
+                onClick={() => openDetail(r)}
+                title={dayjs(r.date).format('ddd, D MMM YYYY')}
+                meta={`${r.generated_by_name || r.generated_by} · Payments ${money(r.total_payments_received)} · Expenses ${money(
+                  r.total_expenses
+                )}`}
+                chips={<Chip size="small" variant="soft" color={statusMeta.color} label={statusMeta.label} />}
+                amount={money(r.net_total)}
+                amountCaption="Net"
+                extra={
+                  <Button size="small" onClick={() => openDetail(r)}>
+                    Manage
+                  </Button>
+                }
+              />
+            );
+          })}
+        </ListRows>
 
         <Dialog open={!!detail} onClose={() => setDetail(null)} maxWidth="md" fullWidth>
           {detail && (
             <>
               <DialogTitle>
                 Report {detail.date}{' '}
-                <Chip sx={{ ml: 1 }} size="small" label={detailStatusMeta?.label} color={detailStatusMeta?.color} />
+                <Chip sx={{ ml: 1 }} size="small" variant="soft" label={detailStatusMeta?.label} color={detailStatusMeta?.color} />
               </DialogTitle>
               <DialogContent dividers>
                 <Stack spacing={2}>
@@ -301,43 +327,104 @@ export default function SalesReportsPage() {
                     </Button>
                   </Stack>
 
-                  <Typography variant="subtitle2">Category lines</Typography>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Category</TableCell>
-                        <TableCell align="right">Works</TableCell>
-                        <TableCell align="right">Amount</TableCell>
-                        <TableCell align="right">Paid</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {(detail.report_items || []).map((item) => (
-                        <TableRow key={item.id}>
-                          <TableCell>{item.category_name}</TableCell>
-                          <TableCell align="right">{item.total_works}</TableCell>
-                          <TableCell align="right">{Number(item.total_amount || 0).toFixed(2)}</TableCell>
-                          <TableCell align="right">{Number(item.payments_received || 0).toFixed(2)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                  {(detail.stream_sections || []).length === 0 && (
+                    <Typography variant="body2" color="text.secondary">
+                      No payments on this report yet. Use &quot;Generate from payments&quot;.
+                    </Typography>
+                  )}
+                  {(detail.stream_sections || []).map((section) => (
+                    <Card key={section.stream} variant="outlined">
+                      <CardHeader
+                        title={<StreamChip name={section.stream_name} color={section.stream_color} />}
+                        subheader={`${section.total_works} works`}
+                      />
+                      <Table size="small">
+                        <TableHead>
+                          <TableRow>
+                            <TableCell>Category</TableCell>
+                            <TableCell align="right">Works</TableCell>
+                            <TableCell align="right">Amount</TableCell>
+                            <TableCell align="right">Paid</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {section.items.map((item) => (
+                            <TableRow key={item.id}>
+                              <TableCell>{item.category_name}</TableCell>
+                              <TableCell align="right">{item.total_works}</TableCell>
+                              <TableCell align="right">{money(item.total_amount)}</TableCell>
+                              <TableCell align="right">{money(item.payments_received)}</TableCell>
+                            </TableRow>
+                          ))}
+                          <TableRow>
+                            <TableCell colSpan={3}>Payments received</TableCell>
+                            <TableCell align="right">{money(section.payments_received)}</TableCell>
+                          </TableRow>
+                          <TableRow>
+                            <TableCell colSpan={3}>{section.stream_name} expenses</TableCell>
+                            <TableCell align="right">-{money(section.expenses_total)}</TableCell>
+                          </TableRow>
+                          <TableRow>
+                            <TableCell colSpan={3} sx={{ fontWeight: 'fontWeightSemiBold' }}>
+                              Net
+                            </TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 'fontWeightSemiBold' }}>
+                              {money(section.net)}
+                            </TableCell>
+                          </TableRow>
+                        </TableBody>
+                      </Table>
+                    </Card>
+                  ))}
+
+                  <Card variant="outlined">
+                    <CardHeader title={<StreamChip shared />} subheader="Expenses not tied to one stream" />
+                    <CardContent sx={{ pt: 0 }}>
+                      <Typography variant="body2">Shared expenses: {money(detail.shared_expenses_total)}</Typography>
+                    </CardContent>
+                  </Card>
+
+                  <Card variant="outlined" sx={{ bgcolor: 'background.neutral' }}>
+                    <CardHeader title="Combined" />
+                    <CardContent sx={{ pt: 0 }}>
+                      <Stack spacing={0.5}>
+                        <Typography variant="body2">
+                          Total payments received: {money(detail.total_payments_received)}
+                        </Typography>
+                        <Typography variant="body2">
+                          Total expenses (streams + shared): {money(detail.total_expenses)}
+                        </Typography>
+                        <Typography variant="subtitle1">Combined net: {money(detail.net_total)}</Typography>
+                      </Stack>
+                    </CardContent>
+                  </Card>
 
                   <Typography variant="subtitle2">Expenses</Typography>
                   <Table size="small">
                     <TableHead>
                       <TableRow>
                         <TableCell>Description</TableCell>
+                        <TableCell>Stream</TableCell>
                         <TableCell>Category</TableCell>
                         <TableCell align="right">Amount</TableCell>
                       </TableRow>
                     </TableHead>
                     <TableBody>
+                      {(detail.expenses || []).length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={4} sx={{ color: 'text.secondary' }}>
+                            No expenses.
+                          </TableCell>
+                        </TableRow>
+                      )}
                       {(detail.expenses || []).map((ex) => (
                         <TableRow key={ex.id}>
                           <TableCell>{ex.description}</TableCell>
+                          <TableCell>
+                            <StreamChip shared={ex.is_shared} name={ex.stream_name} color={ex.stream_color} />
+                          </TableCell>
                           <TableCell>{ex.category}</TableCell>
-                          <TableCell align="right">{Number(ex.amount || 0).toFixed(2)}</TableCell>
+                          <TableCell align="right">{money(ex.amount)}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -372,6 +459,24 @@ export default function SalesReportsPage() {
           <DialogTitle>Add expense</DialogTitle>
           <DialogContent sx={{ pt: 2, minWidth: 320 }}>
             <Stack spacing={2}>
+              <TextField
+                select
+                required
+                label="Stream"
+                value={expenseForm.stream}
+                onChange={(e) => setExpenseForm((p) => ({ ...p, stream: e.target.value }))}
+                helperText="Which business line is this expense for? Choose Shared if it covers all."
+                fullWidth
+              >
+                {activeStreams.map((st) => (
+                  <MenuItem key={st.id} value={st.id}>
+                    <StreamChip name={st.name} color={st.color} />
+                  </MenuItem>
+                ))}
+                <MenuItem value={SHARED}>
+                  <StreamChip shared />
+                </MenuItem>
+              </TextField>
               <TextField
                 label="Description"
                 value={expenseForm.description}
@@ -408,7 +513,12 @@ export default function SalesReportsPage() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setExpenseOpen(false)}>Cancel</Button>
-            <LoadingButton loading={expenseSaving} variant="contained" onClick={handleAddExpense}>
+            <LoadingButton
+              loading={expenseSaving}
+              variant="contained"
+              disabled={!expenseForm.stream}
+              onClick={handleAddExpense}
+            >
               Save
             </LoadingButton>
           </DialogActions>

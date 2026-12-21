@@ -1,3 +1,5 @@
+import { TOKENS } from '../../tokens';
+
 // ----------------------------------------------------------------------
 
 const MuiDialog = {
@@ -7,7 +9,7 @@ const MuiDialog = {
   styleOverrides: {
     paper: ({ ownerState, theme }) => ({
       boxShadow: theme.customShadows.dialog,
-      borderRadius: theme.shape.borderRadius * 2,
+      borderRadius: TOKENS.radius * 1.5,
       ...(!ownerState.fullScreen && { margin: theme.spacing(2) }),
     }),
     paperFullScreen: { borderRadius: 0 },
@@ -18,7 +20,12 @@ const MuiDialogTitle = {
   /** **************************************
    * STYLE
    *************************************** */
-  styleOverrides: { root: ({ theme }) => ({ padding: theme.spacing(3) }) },
+  styleOverrides: {
+    root: ({ theme }) => ({
+      padding: TOKENS.card.padMobile,
+      [theme.breakpoints.up('sm')]: { padding: TOKENS.card.padDesktop },
+    }),
+  },
 };
 
 const MuiDialogContent = {
@@ -26,7 +33,10 @@ const MuiDialogContent = {
    * STYLE
    *************************************** */
   styleOverrides: {
-    root: ({ theme }) => ({ padding: theme.spacing(0, 3) }),
+    root: ({ theme }) => ({
+      padding: `0 ${TOKENS.card.padMobile}px`,
+      [theme.breakpoints.up('sm')]: { padding: `0 ${TOKENS.card.padDesktop}px` },
+    }),
     dividers: ({ theme }) => ({
       borderTop: 0,
       borderBottomStyle: 'dashed',
@@ -46,8 +56,9 @@ const MuiDialogActions = {
    *************************************** */
   styleOverrides: {
     root: ({ theme }) => ({
-      padding: theme.spacing(3),
-      '& > :not(:first-of-type)': { marginLeft: theme.spacing(1.5) },
+      padding: TOKENS.card.padMobile,
+      [theme.breakpoints.up('sm')]: { padding: TOKENS.card.padDesktop },
+      '& > :not(:first-of-type)': { marginLeft: theme.spacing(1) },
     }),
   },
 };

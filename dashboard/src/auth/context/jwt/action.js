@@ -32,46 +32,60 @@ export const signInWithPassword = async ({ email, password }) => {
       throw new Error('Access token not found in response');
     }
 
-    setSession(access);
-
-    if (refresh) {
-      sessionStorage.setItem(REFRESH_STORAGE_KEY, refresh);
-    }
+    await setSession(access, refresh);
   } catch (error) {
     throw new Error(getErrorMessage(error, 'Unable to sign in'));
   }
 };
 
 /** **************************************
- * Sign up
+ * Sign up (from an invitation)
  *************************************** */
-export const signUp = async ({ invitationToken, username, email, password, confirmPassword }) => {
+
+/** Check an invitation before showing the form. Resolves to { email, phone, expires_at }. */
+export const checkInvitation = async (invitationToken) => {
+  try {
+    const res = await axios.get(`${endpoints.auth.inviteRegister}${invitationToken}/`, { skipAuthRefresh: true });
+    return res.data;
+  } catch (error) {
+    throw new Error(getErrorMessage(error, 'Unable to check this invitation'));
+  }
+};
+
+/**
+ * Create the worker account and sign in. On a validation error the thrown Error carries
+ * `fields`: the server's message per field (first_name, username, email, password, re_password).
+ */
+export const signUp = async ({ invitationToken, firstName, lastName, username, email, password, confirmPassword }) => {
   const params = {
+    first_name: firstName,
+    last_name: lastName,
     username,
-    email: email || undefined,
+    email,
     password,
     re_password: confirmPassword,
   };
 
+  let res;
   try {
-    const endpoint = `${endpoints.auth.inviteRegister}${invitationToken}/`;
-
-    const res = await axios.post(endpoint, params);
-
-    const { access, refresh } = res.data;
-
-    if (!access) {
-      throw new Error('Access token not found in response');
-    }
-
-    await setSession(access);
-
-    if (refresh) {
-      sessionStorage.setItem(REFRESH_STORAGE_KEY, refresh);
-    }
+    res = await axios.post(`${endpoints.auth.inviteRegister}${invitationToken}/`, params, { skipAuthRefresh: true });
   } catch (error) {
-    throw new Error(getErrorMessage(error, 'Unable to complete registration'));
+    const err = new Error(getErrorMessage(error, 'Unable to complete registration'));
+    if (error && typeof error === 'object' && !error.detail) {
+      err.fields = Object.fromEntries(
+        Object.entries(error)
+          .filter(([, value]) => Array.isArray(value) && value.length)
+          .map(([key, value]) => [key, value[0]])
+      );
+    }
+    throw err;
   }
+
+  const { access, refresh } = res.data;
+  if (!access) {
+    throw new Error('Access token not found in response');
+  }
+  await setSession(access, refresh);
 };
 
 /** **************************************

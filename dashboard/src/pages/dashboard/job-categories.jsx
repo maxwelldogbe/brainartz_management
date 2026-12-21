@@ -1,23 +1,16 @@
 import { Helmet } from 'react-helmet-async';
 import { useCallback, useEffect, useState } from 'react';
 
-import Card from '@mui/material/Card';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import DialogTitle from '@mui/material/DialogTitle';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import TableContainer from '@mui/material/TableContainer';
 import LoadingButton from '@mui/lab/LoadingButton';
 import MenuItem from '@mui/material/MenuItem';
 
@@ -27,15 +20,29 @@ import { normalizeListResponse } from 'src/utils/normalize-list-response';
 
 import { CONFIG } from 'src/config-global';
 
+import { ListRow, ListRows } from 'src/components/list-row';
+import { StatusChip } from 'src/components/status-chip';
+import { StreamChip, useStreams, StreamFormDialog } from 'src/components/stream';
+
 // ----------------------------------------------------------------------
 
 const metadata = { title: `Job categories | Dashboard - ${CONFIG.appName}` };
 
+const ADD_STREAM = '__add_stream__';
+
+const UNIT_LABEL = { pages: 'page', pieces: 'piece', sq_ft: 'sq ft', flat: 'flat rate' };
+const formatRate = (row) => {
+  const rate = Number(row.unit_rate || 0).toFixed(2);
+  return row.pricing_unit === 'flat' ? `${rate} flat` : `${rate} / ${UNIT_LABEL[row.pricing_unit] || row.pricing_unit}`;
+};
+
 const defaultForm = {
+  stream: '',
   name: '',
   description: '',
   color: '#3B82F6',
   send_completion_notification: false,
+  requires_customer_info: false,
   default_material: '',
   unit_rate: '0',
   pricing_unit: 'flat',
@@ -50,6 +57,9 @@ export default function JobCategoriesPage() {
   const [form, setForm] = useState(defaultForm);
   const [saving, setSaving] = useState(false);
   const [materials, setMaterials] = useState([]);
+  const { streams, activeStreams, reload: reloadStreams } = useStreams();
+  const [originalStream, setOriginalStream] = useState('');
+  const [streamDialogOpen, setStreamDialogOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -74,17 +84,22 @@ export default function JobCategoriesPage() {
 
   const openCreate = () => {
     setEditId(null);
-    setForm(defaultForm);
+    // Preselect when there is only one stream; otherwise the admin must choose.
+    setForm({ ...defaultForm, stream: activeStreams.length === 1 ? activeStreams[0].id : '' });
+    setOriginalStream('');
     setOpen(true);
   };
 
   const openEdit = (row) => {
     setEditId(row.id);
+    setOriginalStream(row.stream);
     setForm({
+      stream: row.stream,
       name: row.name,
       description: row.description || '',
       color: row.color || '#3B82F6',
       send_completion_notification: !!row.send_completion_notification,
+      requires_customer_info: !!row.requires_customer_info,
       default_material: row.default_material || '',
       unit_rate: row.unit_rate || '0',
       pricing_unit: row.pricing_unit || 'flat',
@@ -97,10 +112,12 @@ export default function JobCategoriesPage() {
     setError('');
     try {
       const payload = {
+        stream: form.stream,
         name: form.name,
         description: form.description,
         color: form.color,
         send_completion_notification: form.send_completion_notification,
+        requires_customer_info: form.requires_customer_info,
         default_material: form.default_material || null,
         material: form.default_material || null,
         unit_rate: Number(form.unit_rate),
@@ -150,57 +167,74 @@ export default function JobCategoriesPage() {
           </Alert>
         )}
 
-        <TableContainer component={Card}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Name</TableCell>
-                  <TableCell>Default material</TableCell>
-                <TableCell>Color</TableCell>
-                <TableCell align="right">Works</TableCell>
-                <TableCell>Active</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {loading && (
-                <TableRow>
-                  <TableCell colSpan={6}>
-                    Loading…
-                  </TableCell>
-                </TableRow>
-              )}
-              {!loading &&
-                rows.map((r) => (
-                  <TableRow key={r.id} hover>
-                    <TableCell>{r.name}</TableCell>
-                    <TableCell>{r.default_material_name || 'Not configured'}</TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <BoxColor color={r.color} />
-                        {r.color}
-                      </Stack>
-                    </TableCell>
-                    <TableCell align="right">{r.works_count}</TableCell>
-                    <TableCell>{r.is_active ? 'Yes' : 'No'}</TableCell>
-                    <TableCell align="right">
-                      <Button size="small" onClick={() => openEdit(r)}>
-                        Edit
-                      </Button>
-                      <Button size="small" onClick={() => toggleActive(r.id)}>
-                        Toggle active
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <ListRows
+          loading={loading}
+          items={rows}
+          emptyIcon="solar:tag-bold-duotone"
+          emptyTitle="No job categories yet"
+          emptyDescription="Add categories to organise works."
+        >
+          {rows.map((r) => (
+            <ListRow
+              key={r.id}
+              accent={r.color}
+              title={r.name}
+              subtitle={r.description}
+              meta={`${r.default_material_name || 'No material'} · ${r.works_count} works`}
+              chips={
+                <>
+                  <StreamChip name={r.stream_name} color={r.stream_color} />
+                  <StatusChip kind="active" status={!!r.is_active} />
+                </>
+              }
+              amount={formatRate(r)}
+              actions={[
+                { label: 'Edit', icon: 'solar:pen-bold', onClick: () => openEdit(r) },
+                {
+                  label: r.is_active ? 'Deactivate' : 'Activate',
+                  icon: r.is_active ? 'solar:eye-closed-bold' : 'solar:eye-bold',
+                  onClick: () => toggleActive(r.id),
+                },
+              ]}
+            />
+          ))}
+        </ListRows>
 
         <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
           <DialogTitle>{editId ? 'Edit category' : 'New category'}</DialogTitle>
           <DialogContent sx={{ pt: 2 }}>
             <Stack spacing={2}>
+              <TextField
+                select
+                required
+                label="Stream"
+                value={form.stream}
+                onChange={(e) => {
+                  if (e.target.value === ADD_STREAM) {
+                    setStreamDialogOpen(true);
+                    return;
+                  }
+                  setForm((p) => ({ ...p, stream: e.target.value }));
+                }}
+                helperText="Business line for this category. New works take this stream."
+                fullWidth
+              >
+                {streams
+                  .filter((st) => st.is_active || st.id === originalStream)
+                  .map((st) => (
+                    <MenuItem key={st.id} value={st.id}>
+                      <StreamChip name={st.is_active ? st.name : `${st.name} (inactive)`} color={st.color} />
+                    </MenuItem>
+                  ))}
+                <MenuItem value={ADD_STREAM} sx={{ color: 'primary.main' }}>
+                  + Add new stream
+                </MenuItem>
+              </TextField>
+              {editId && originalStream && form.stream !== originalStream && (
+                <Alert severity="info">
+                  Existing works keep their current stream. Only new works will use the new stream.
+                </Alert>
+              )}
               <TextField
                 label="Name"
                 value={form.name}
@@ -268,31 +302,41 @@ export default function JobCategoriesPage() {
                 <option value="no">No</option>
                 <option value="yes">Yes</option>
               </TextField>
+              <TextField
+                label="Require customer information"
+                select
+                value={form.requires_customer_info ? 'yes' : 'no'}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, requires_customer_info: e.target.value === 'yes' }))
+                }
+                fullWidth
+                SelectProps={{ native: true }}
+                helperText="Require a customer name and phone number for this category."
+              >
+                <option value="no">No</option>
+                <option value="yes">Yes</option>
+              </TextField>
             </Stack>
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
-            <LoadingButton variant="contained" loading={saving} onClick={handleSave}>
+            <LoadingButton variant="contained" loading={saving} disabled={!form.stream} onClick={handleSave}>
               Save
             </LoadingButton>
           </DialogActions>
         </Dialog>
+        <StreamFormDialog
+          open={streamDialogOpen}
+          stream={null}
+          onClose={() => setStreamDialogOpen(false)}
+          onSaved={async (created) => {
+            await reloadStreams();
+            setForm((p) => ({ ...p, stream: created.id }));
+            setStreamDialogOpen(false);
+          }}
+        />
       </Container>
     </>
   );
 }
 
-function BoxColor({ color }) {
-  return (
-    <span
-      style={{
-        display: 'inline-block',
-        width: 14,
-        height: 14,
-        borderRadius: 2,
-        background: color,
-        border: '1px solid rgba(0,0,0,0.12)',
-      }}
-    />
-  );
-}

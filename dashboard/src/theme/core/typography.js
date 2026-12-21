@@ -1,4 +1,7 @@
+import { TOKENS } from '../tokens';
 import { setFont, pxToRem, responsiveFontSizes } from '../styles/utils';
+
+const { font, button } = TOKENS;
 
 // ----------------------------------------------------------------------
 
@@ -42,8 +45,9 @@ export const typography = {
   h4: {
     fontWeight: 700,
     lineHeight: 1.5,
-    fontSize: pxToRem(20),
-    ...responsiveFontSizes({ sm: 20, md: 24, lg: 24 }),
+    // Page titles
+    fontSize: pxToRem(font.pageTitle.xs),
+    ...responsiveFontSizes({ sm: font.pageTitle.xs, md: font.pageTitle.md, lg: font.pageTitle.md }),
   },
   h5: {
     fontWeight: 700,
@@ -54,8 +58,9 @@ export const typography = {
   h6: {
     fontWeight: 600,
     lineHeight: 28 / 18,
-    fontSize: pxToRem(17),
-    ...responsiveFontSizes({ sm: 18, md: 18, lg: 18 }),
+    // Section / card titles
+    fontSize: pxToRem(font.sectionTitle.xs),
+    ...responsiveFontSizes({ sm: font.sectionTitle.xs, md: font.sectionTitle.md, lg: font.sectionTitle.md }),
   },
   subtitle1: {
     fontWeight: 600,
@@ -65,19 +70,20 @@ export const typography = {
   subtitle2: {
     fontWeight: 600,
     lineHeight: 22 / 14,
-    fontSize: pxToRem(14),
+    fontSize: pxToRem(font.body),
   },
   body1: {
     lineHeight: 1.5,
-    fontSize: pxToRem(16),
+    fontSize: pxToRem(font.body),
   },
   body2: {
     lineHeight: 22 / 14,
-    fontSize: pxToRem(14),
+    fontSize: pxToRem(font.body),
   },
+  // Secondary and helper text
   caption: {
     lineHeight: 1.5,
-    fontSize: pxToRem(12),
+    fontSize: pxToRem(font.secondary),
   },
   overline: {
     fontWeight: 700,
@@ -86,9 +92,9 @@ export const typography = {
     textTransform: 'uppercase',
   },
   button: {
-    fontWeight: 700,
-    lineHeight: 24 / 14,
-    fontSize: pxToRem(14),
+    fontWeight: button.weight,
+    lineHeight: 20 / 14,
+    fontSize: pxToRem(button.font.md),
     textTransform: 'unset',
   },
 };

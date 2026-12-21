@@ -28,7 +28,7 @@ import { SignOutButton } from './sign-out-button';
 
 // ----------------------------------------------------------------------
 
-export function AccountDrawer({ data = [], sx, ...other }) {
+export function AccountDrawer({ data = [], adminSections = [], sx, ...other }) {
   const theme = useTheme();
 
   const router = useRouter();
@@ -174,6 +174,40 @@ export function AccountDrawer({ data = [], sx, ...other }) {
             })}
           </Stack>
 
+          {adminSections.map((section) => (
+            <Stack
+              key={section.subheader}
+              sx={{ pt: 2, pb: 1, px: 2.5, borderBottom: `dashed 1px ${theme.vars.palette.divider}` }}
+            >
+              <Typography
+                variant="overline"
+                sx={{ px: 2, pb: 0.5, color: 'text.disabled' }}
+              >
+                {section.subheader}
+              </Typography>
+              {section.items.map((item) => {
+                const active = pathname.startsWith(item.href);
+                return (
+                  <MenuItem
+                    key={item.label}
+                    selected={active}
+                    onClick={() => handleClickItem(item.href)}
+                    sx={{
+                      py: 1,
+                      color: active ? 'text.primary' : 'text.secondary',
+                      '& svg': { width: 24, height: 24 },
+                      '&:hover': { color: 'text.primary' },
+                    }}
+                  >
+                    {item.icon}
+                    <Box component="span" sx={{ ml: 2 }}>
+                      {item.label}
+                    </Box>
+                  </MenuItem>
+                );
+              })}
+            </Stack>
+          ))}
         </Scrollbar>
 
         <Box sx={{ p: 2.5 }}>

@@ -12,6 +12,11 @@ from .serializers import ProfileSerializer
 from rest_framework.permissions import IsAuthenticated
 import logging
 
+from django.conf import settings
+
+from django.db import transaction
+from django.utils import timezone
+
 logger = logging.getLogger(__name__)
 
 class ManualEmployeeCreateView(generics.CreateAPIView):
@@ -177,10 +182,7 @@ class GenerateInviteTokenView(generics.CreateAPIView):
         invite = serializer.save()
 
         token = invite.token
-        # Generate frontend registration URL instead of API endpoint
-        # This allows users to access the React registration page directly
-        base_url = request.build_absolute_uri('/').rstrip('/')
-        invite_link = f"{base_url}/portal/register/{token}"
+        invite_link = invite_registration_link(request, token)
 
         # Since phone is now required, always send SMS invitation
         sms_text = (
@@ -211,69 +213,105 @@ class GenerateInviteTokenView(generics.CreateAPIView):
         return Response(response_data, status=status.HTTP_201_CREATED)
 
 
-class RegisterFromInviteView(generics.CreateAPIView):
-    serializer_class = CustomUserCreateSerializer
+def dashboard_base_url(request=None):
+    """
+    Where the dashboard is served, for links people open from an SMS. The API is often
+    behind the dashboard's dev proxy (or another host), so this server's own address would
+    lead to a 404. Order: FRONTEND_URL setting, then the admin's page origin when it is an
+    allowed origin, then this server's address.
+    """
+    if settings.FRONTEND_URL:
+        return settings.FRONTEND_URL
+    if request is not None:
+        origin = (request.headers.get('Origin') or '').rstrip('/')
+        if origin and origin in getattr(settings, 'CORS_ALLOWED_ORIGINS', []):
+            return origin
+        return request.build_absolute_uri('/').rstrip('/')
+    return 'http://localhost:3031'
+
+
+def invite_registration_link(request, token):
+    return f"{dashboard_base_url(request)}/portal/register/{token}"
+
+
+def _mask_phone(phone):
+    """Show only the last 3 digits of the invited phone number."""
+    digits = ''.join(ch for ch in phone if ch.isdigit())
+    return f"{'*' * max(len(digits) - 3, 0)}{digits[-3:]}" if digits else ''
+
+
+class RegisterFromInviteView(generics.GenericAPIView):
+    """
+    GET: check an invitation before the worker fills the form (is it usable, which email
+    is fixed, when it expires). POST: create the worker account and sign them in.
+    The token in the URL is the secret, so no authentication is needed.
+    """
+    serializer_class = InviteRegisterSerializer
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    INVALID = 'This invitation link is not valid. Ask an administrator for a new invitation.'
+    USED = 'This invitation has already been used. Sign in with your email and password.'
+    EXPIRED = 'This invitation has expired. Ask an administrator for a new invitation.'
+
+    def _problem(self, invite):
+        if invite is None:
+            return self.INVALID
+        if invite.used:
+            return self.USED
+        if timezone.now() > invite.expires_at:
+            return self.EXPIRED
+        return None
+
+    def get(self, request, token):
+        invite = InvitationToken.objects.filter(token=token).first()
+        problem = self._problem(invite)
+        if problem:
+            return Response({'detail': problem, 'valid': False}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'valid': True,
+            'email': invite.email or '',
+            'phone': _mask_phone(invite.phone),
+            'expires_at': invite.expires_at,
+        })
 
     def post(self, request, token):
-        try:
-            invite = InvitationToken.objects.get(token=token)
-        except InvitationToken.DoesNotExist:
-            return Response({"error": "Invalid invitation token"}, status=400)
+        with transaction.atomic():
+            # Lock the invite so a double submit cannot create two accounts from one invite.
+            invite = InvitationToken.objects.select_for_update().filter(token=token).first()
+            problem = self._problem(invite)
+            if problem:
+                return Response({'detail': problem}, status=status.HTTP_400_BAD_REQUEST)
 
-        if invite.is_expired() or invite.used:
-            return Response({"error": "Invitation token has expired or already been used"}, status=400)
+            payload = request.data.copy()
+            if invite.email:
+                payload['email'] = invite.email  # fixed by the admin
+            serializer = self.get_serializer(data=payload)
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
 
-        # Since phone is now required for all invitations, we always have a phone number
-        payload = request.data.copy()
-        
-        # Handle email: if invite has email, use it; if user provides email, use that; 
-        # otherwise generate placeholder since email is required by User model
-        if invite.email:
-            payload['email'] = invite.email
-        elif not payload.get('email'):
-            # Generate a unique placeholder email using phone and token
-            safe_phone = invite.phone.replace('+', '').replace(' ', '').replace('-', '').replace('(', '').replace(')', '')
-            placeholder = f"emp-{safe_phone}-{str(invite.token)[:8]}@company.local"
-            payload['email'] = placeholder
+            user = User.objects.create_user(
+                email=data['email'],
+                username=data['username'],
+                password=data['password'],
+                first_name=data['first_name'],
+                last_name=data.get('last_name', ''),
+                is_worker=True,
+            )
+            profile, _ = Profile.objects.get_or_create(user=user)
+            profile.phone = invite.phone
+            profile.save(update_fields=['phone'])
 
-        serializer = self.get_serializer(data=payload)
-        serializer.is_valid(raise_exception=True)
-        
-        # Create user with proper email and mark as worker (employee)
-        user = serializer.save(
-            email=payload.get('email'), 
-            is_worker=True
-        )
+            invite.used = True
+            invite.save(update_fields=['used'])
 
-        # Save phone number to user's profile (phone is guaranteed to exist since it's required)
-        try:
-            if hasattr(user, 'profile'):
-                user.profile.phone = invite.phone
-                user.profile.save()
-        except Exception as e:
-            # Profile creation might fail, but it's not critical for registration
-            logger.warning(f"Failed to save phone to profile: {e}")
-
-        # Mark invitation token as used
-        invite.used = True
-        invite.save()
-
-        # Generate JWT tokens for immediate login
         refresh = RefreshToken.for_user(user)
-
         return Response({
-            "message": "Employee account created successfully! Welcome to the team.",
-            "access": str(refresh.access_token),
-            "refresh": str(refresh),
-            "user": {
-                "id": user.id,
-                "email": user.email,
-                "username": user.username,
-                "is_worker": user.is_worker,
-                "phone": invite.phone
-            }
+            'message': 'Account created. Welcome to the team.',
+            'access': str(refresh.access_token),
+            'refresh': str(refresh),
+            'user': {'id': user.id, 'email': user.email, 'username': user.username, 'is_worker': True},
         }, status=status.HTTP_201_CREATED)
-
 
 
 class ProfileView(generics.RetrieveUpdateAPIView):

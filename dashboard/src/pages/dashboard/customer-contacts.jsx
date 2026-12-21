@@ -1,25 +1,18 @@
 import { Helmet } from 'react-helmet-async';
 import { useCallback, useEffect, useState } from 'react';
 
-import Card from '@mui/material/Card';
+import Chip from '@mui/material/Chip';
 import Alert from '@mui/material/Alert';
-import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import Button from '@mui/material/Button';
-import TableRow from '@mui/material/TableRow';
 import Container from '@mui/material/Container';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableHead from '@mui/material/TableHead';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import TableContainer from '@mui/material/TableContainer';
 
 import axios, { endpoints } from 'src/utils/axios';
 import { extractErrorMessage } from 'src/utils/extract-error-message';
 import { normalizeListResponse } from 'src/utils/normalize-list-response';
 
 import { CONFIG } from 'src/config-global';
+import { ListRow, ListRows } from 'src/components/list-row';
 
 // ----------------------------------------------------------------------
 
@@ -90,52 +83,36 @@ export default function CustomerContactsPage() {
           </Alert>
         )}
 
-        <TableContainer component={Card}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Name</TableCell>
-                <TableCell>Phone</TableCell>
-                <TableCell align="right">Works</TableCell>
-                <TableCell align="right">Spent</TableCell>
-                <TableCell>Marketing</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {loading && (
-                <TableRow>
-                  <TableCell colSpan={6}>
-                    Loading…
-                  </TableCell>
-                </TableRow>
-              )}
-              {!loading &&
-                rows.map((r) => (
-                  <TableRow key={r.id} hover>
-                    <TableCell>{r.name}</TableCell>
-                    <TableCell>{r.phone}</TableCell>
-                    <TableCell align="right">{r.total_works}</TableCell>
-                    <TableCell align="right">{Number(r.total_spent || 0).toFixed(2)}</TableCell>
-                    <TableCell>{r.opted_out ? 'Opted out' : 'Eligible'}</TableCell>
-                    <TableCell align="right">
-                      <Stack direction="row" spacing={1} justifyContent="flex-end">
-                        {!r.opted_out ? (
-                          <Button size="small" onClick={() => toggleOpt(r, false)}>
-                            Opt out
-                          </Button>
-                        ) : (
-                          <Button size="small" onClick={() => toggleOpt(r, true)}>
-                            Opt in
-                          </Button>
-                        )}
-                      </Stack>
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
+        <ListRows
+          loading={loading}
+          items={rows}
+          emptyIcon="solar:user-id-bold-duotone"
+          emptyTitle="No customers yet"
+          emptyDescription="Customers are added automatically when works are created with contact details."
+        >
+          {rows.map((r) => (
+            <ListRow
+              key={r.id}
+              title={r.name}
+              meta={`${r.phone} · ${r.total_works} ${r.total_works === 1 ? 'work' : 'works'}`}
+              chips={
+                <Chip
+                  size="small"
+                  variant="soft"
+                  color={r.opted_out ? 'default' : 'success'}
+                  label={r.opted_out ? 'Opted out' : 'Marketing OK'}
+                />
+              }
+              amount={Number(r.total_spent || 0).toFixed(2)}
+              amountCaption="Spent"
+              actions={[
+                r.opted_out
+                  ? { label: 'Opt in to marketing', icon: 'solar:bell-bold', onClick: () => toggleOpt(r, true) }
+                  : { label: 'Opt out of marketing', icon: 'solar:bell-off-bold', onClick: () => toggleOpt(r, false) },
+              ]}
+            />
+          ))}
+        </ListRows>
       </Container>
     </>
   );

@@ -47,7 +47,8 @@ export const paths = {
   // DASHBOARD
   dashboard: {
     root: ROOTS.DASHBOARD,
-    profile: `${ROOTS.DASHBOARD}/profile`,
+    account: `${ROOTS.DASHBOARD}/account`,
+    accountPassword: `${ROOTS.DASHBOARD}/account?tab=password`,
     works: `${ROOTS.DASHBOARD}/works`,
     worksArchive: `${ROOTS.DASHBOARD}/works-archive`,
     creditWorks: `${ROOTS.DASHBOARD}/credit-works`,
@@ -55,6 +56,7 @@ export const paths = {
     adminInsights: `${ROOTS.DASHBOARD}/admin-insights`,
     salesReports: `${ROOTS.DASHBOARD}/sales-reports`,
     jobCategories: `${ROOTS.DASHBOARD}/job-categories`,
+    streams: `${ROOTS.DASHBOARD}/streams`,
     workers: `${ROOTS.DASHBOARD}/workers`,
     materials: `${ROOTS.DASHBOARD}/materials`,
     procurement: `${ROOTS.DASHBOARD}/procurement`,
@@ -62,7 +64,10 @@ export const paths = {
     materialUsage: `${ROOTS.DASHBOARD}/material-usage`,
     stockMovements: `${ROOTS.DASHBOARD}/stock-movements`,
     pendingStock: `${ROOTS.DASHBOARD}/pending-stock`,
+    restock: `${ROOTS.DASHBOARD}/restock`,
+    inventoryHistory: `${ROOTS.DASHBOARD}/inventory-history`,
     customerContacts: `${ROOTS.DASHBOARD}/customer-contacts`,
     marketingMessages: `${ROOTS.DASHBOARD}/marketing-messages`,
+    sms: `${ROOTS.DASHBOARD}/sms`,
   },
 };
